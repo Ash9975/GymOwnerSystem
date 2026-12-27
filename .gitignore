@@ -1,0 +1,44 @@
+# Backend
+target/
+*.class
+*.jar
+*.war
+*.ear
+!.mvn/wrapper/maven-wrapper.jar
+!.mvn/wrapper/!maven-wrapper.jar
+.DS_Store
+
+# Logs
+*.log
+logs/
+
+# Environment
+.env
+.env.local
+*.env.local
+
+# IDE
+.idea/
+.vscode/
+*.iml
+*.iws
+*.ipr
+*.classlocation
+*.jar.lock
+.metadata/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Frontend
+dist/
+build/
+node_modules/
+*.tgz
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo

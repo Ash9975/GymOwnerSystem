@@ -1,0 +1,104 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Two themes, one set of tokens.
+ *
+ * `:root` is the white (light) theme and `.dark` overrides the same custom
+ * properties, so every Tailwind colour resolves through
+ * `hsl(var(--token) / <alpha-value>)` in tailwind.config.ts and flips with
+ * the class on <html>. Nothing below is referenced directly — the utility
+ * classes (bg-card, text-foreground, border-edge, …) are the API.
+ *
+ * The only structural rules are body colour/background, the default border
+ * colour, and --radius (read by the radius scale in the Tailwind config).
+ */
+@layer base {
+  :root {
+    color-scheme: light;
+
+    --background: 0 0% 100%;
+    --foreground: 220 20% 10%;
+
+    --card: 0 0% 100%;
+    --card-foreground: 220 20% 10%;
+
+    --surface: 220 20% 96%;
+    --muted: 220 20% 94%;
+    --muted-foreground: 220 9% 46%;
+
+    --border: 220 13% 90%;
+    --input: 220 13% 84%;
+    --ring: 145 65% 30%;
+
+    --primary: 145 70% 30%;
+    --primary-foreground: 0 0% 100%;
+
+    --secondary: 220 20% 95%;
+    --secondary-foreground: 220 20% 15%;
+
+    --accent: 145 70% 30%;
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 72% 45%;
+    --warning: 30 94% 34%;
+
+    /*
+     * The brand lime, darkened on white so `text-electric` keeps a ~4.5:1
+     * contrast ratio. `--charcoal` is the ink printed *on* the electric
+     * fill (buttons, badges, the logo mark), so it inverts with the theme:
+     * white ink on the dark green fill in light mode, dark ink on the bright
+     * lime fill in dark mode.
+     */
+    --electric: 145 70% 30%;
+    --charcoal: 0 0% 100%;
+
+    --radius: 8px;
+  }
+
+  .dark {
+    color-scheme: dark;
+
+    --background: 220 10% 5%;
+    --foreground: 0 0% 93%;
+
+    --card: 220 10% 12%;
+    --card-foreground: 0 0% 93%;
+
+    --surface: 220 10% 15%;
+    --muted: 220 10% 18%;
+    --muted-foreground: 220 10% 55%;
+
+    --border: 220 10% 25%;
+    --input: 220 10% 25%;
+    --ring: 145 80% 45%;
+
+    --primary: 145 80% 45%;
+    --primary-foreground: 220 10% 10%;
+
+    --secondary: 220 10% 15%;
+    --secondary-foreground: 0 0% 93%;
+
+    --accent: 145 80% 48%;
+    --accent-foreground: 0 0% 100%;
+
+    --destructive: 0 82% 62%;
+    --warning: 40 96% 60%;
+
+    --electric: 145 80% 45%;
+    --charcoal: 220 10% 10%;
+  }
+
+  body {
+    color: hsl(var(--foreground));
+    background-color: hsl(var(--background));
+    font-family: Inter, system-ui, sans-serif;
+    /* Stops iOS from inflating text when the page is zoomed out. */
+    -webkit-text-size-adjust: 100%;
+  }
+
+  * {
+    border-color: hsl(var(--border));
+  }
+}

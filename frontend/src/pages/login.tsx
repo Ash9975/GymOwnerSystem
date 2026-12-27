@@ -1,0 +1,115 @@
+import React, { useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { zodResolver } from '@hookform/resolvers/zod';
+import { z } from 'zod';
+import { useAuth } from '@/hooks/useAuth';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { ThemeToggle } from '@/components/theme-toggle';
+import { Loader2, Dumbbell } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+
+const loginSchema = z.object({
+  email: z.string().email('Enter a valid email'),
+  password: z.string().min(3, 'Password too short'),
+});
+
+type LoginFormData = z.infer<typeof loginSchema>;
+
+export const LoginPage: React.FC = () => {
+  const { login, isLoading } = useAuth();
+  const [formError, setFormError] = useState<string | null>(null);
+  const navigate = useNavigate();
+
+  const {
+    register,
+    handleSubmit,
+    formState: { errors },
+  } = useForm<LoginFormData>({
+    resolver: zodResolver(loginSchema),
+  });
+
+  const onSubmit = async (data: LoginFormData) => {
+    setFormError(null);
+    try {
+      await login(data);
+      navigate('/');
+    } catch (err: any) {
+      setFormError(err.response?.data?.message || 'Invalid email or password');
+    }
+  };
+
+  return (
+    <div className="relative flex min-h-dvh items-center justify-center bg-background p-4">
+      {/* Theme switch on the public screens too — a gym owner signing in
+          from a light-mode phone shouldn't be dropped into the dark UI. */}
+      <ThemeToggle className="absolute right-4 top-[calc(env(safe-area-inset-top)_+_0.75rem)]" />
+
+      <div className="w-full max-w-sm space-y-6">
+        {/* Logo */}
+        <div className="flex flex-col items-center gap-2">
+          <div className="flex h-16 w-16 items-center justify-center rounded-full bg-electric">
+            <Dumbbell className="h-8 w-8 text-charcoal" />
+          </div>
+          <h1 className="font-display text-2xl font-bold uppercase tracking-widest text-foreground">
+            IronPulse
+          </h1>
+        </div>
+
+        {/* Login Form */}
+        <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+          {formError && (
+            <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+              {formError}
+            </div>
+          )}
+
+          <div>
+            <label className="text-sm font-medium text-foreground" htmlFor="email">
+              Email
+            </label>
+            <Input
+              id="email"
+              type="email"
+              placeholder="owner@gym.com"
+              {...register('email')}
+              className="mt-1"
+              autoComplete="email"
+            />
+            {errors.email && (
+              <p className="mt-1 text-xs text-destructive">{errors.email.message}</p>
+            )}
+          </div>
+
+          <div>
+            <label className="text-sm font-medium text-foreground" htmlFor="password">
+              Password
+            </label>
+            <Input
+              id="password"
+              type="password"
+              placeholder="••••••••"
+              {...register('password')}
+              className="mt-1"
+              autoComplete="current-password"
+            />
+            {errors.password && (
+              <p className="mt-1 text-xs text-destructive">{errors.password.message}</p>
+            )}
+          </div>
+
+          <Button type="submit" className="w-full" disabled={isLoading}>
+            {isLoading ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Signing in...
+              </>
+            ) : (
+              'Sign In'
+            )}
+          </Button>
+        </form>
+      </div>
+    </div>
+  );
+};

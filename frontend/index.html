@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- viewport-fit=cover lets the layout use env(safe-area-inset-*) so the
+         bottom nav clears the iPhone home indicator. -->
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#121212" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <!-- `default` (opaque bar, dark glyphs) rather than `black-translucent`:
+         translucent forces white status-bar glyphs, which vanish over the
+         white theme. The bar is styled by the theme-color below. -->
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <!-- Apply the stored/system theme before first paint so the app never
+         flashes dark-to-white (or the reverse) on load. Kept in sync by
+         src/hooks/useTheme.tsx. -->
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem('ironpulse-theme');
+          var theme =
+            stored === 'light' || stored === 'dark'
+              ? stored
+              : window.matchMedia &&
+                  window.matchMedia('(prefers-color-scheme: light)').matches
+                ? 'light'
+                : 'dark';
+          document.documentElement.classList.toggle('dark', theme === 'dark');
+          document.documentElement.style.colorScheme = theme;
+          var meta = document.querySelector('meta[name="theme-color"]');
+          if (meta) meta.content = theme === 'dark' ? '#121212' : '#ffffff';
+        } catch (e) {
+          /* Private mode / storage blocked: fall back to the dark default. */
+        }
+      })();
+    </script>
+    <meta
+      name="description"
+      content="Run your gym from your phone: members, payments, expiry alerts and WhatsApp reminders."
+    />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <title>IronPulse Gym</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <!-- Typography: Oswald (condensed display) + Inter (geometric body).
+         Only the weights the app actually uses are fetched. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Oswald:wght@700&family=Inter:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

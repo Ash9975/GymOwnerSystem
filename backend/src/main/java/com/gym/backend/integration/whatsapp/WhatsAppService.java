@@ -1,0 +1,276 @@
+package com.gym.backend.integration.whatsapp;
+
+import com.gym.backend.entity.Member;
+import com.gym.backend.entity.WhatsAppMessageLog;
+import com.gym.backend.integration.whatsapp.provider.MetaWhatsAppProvider;
+import com.gym.backend.integration.whatsapp.provider.WhatsAppProvider;
+import com.gym.backend.integration.whatsapp.provider.WhatsAppProviderFactory;
+import com.gym.backend.integration.whatsapp.provider.WhatsAppSendException;
+import com.gym.backend.repository.MemberRepository;
+import com.gym.backend.repository.WhatsAppMessageLogRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.UUID;
+
+/**
+ * Composes the gym's WhatsApp messages and hands them to whichever driver the
+ * owner selected in Settings.
+ *
+ * Delivery is best-effort by design: a failed message is logged with its error
+ * and never interrupts the business operation that triggered it. Nobody's
+ * membership should depend on Meta's uptime.
+ */
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class WhatsAppService {
+
+    /**
+     * Prefix the deep-link driver's pending row carries, with the wa.me URL
+     * after it. Callers that need to hand the owner a tappable link read it
+     * back with {@link #manualSendLink}.
+     */
+    public static final String MANUAL_SEND_PREFIX = "Awaiting manual send: ";
+
+    @Value("${app.owner.whatsapp-number:}")
+    private String ownerWhatsAppNumber;
+
+    private final MemberRepository memberRepository;
+    private final WhatsAppMessageLogRepository messageLogRepository;
+    private final WhatsAppProviderFactory providerFactory;
+
+    /** Welcome message on joining. */
+    public WhatsAppMessageLog sendWelcomeMessage(Member member) {
+        String expiry = member.getMembershipExpiryDate() != null
+                ? member.getMembershipExpiryDate().toString() : "—";
+        String start = member.getMembershipStartDate() != null
+                ? member.getMembershipStartDate().toString() : LocalDate.now().toString();
+
+        String message = String.format(
+                "Hello %s!\n\nWelcome to the gym. Your membership is now active.\n\nPlan: %s\nStart: %s\nExpiry: %s\n\nSee you on the floor!",
+                member.getFullName(),
+                member.getPlan() != null ? member.getPlan().getName() : "Membership",
+                start,
+                expiry
+        );
+
+        return sendMessage(member, message, WhatsAppMessageLog.MessageType.WELCOME);
+    }
+
+    /**
+     * Expiry warning. daysBeforeExpiry 0 means "expires today".
+     *
+     * @param member       the member at risk
+     * @param daysBeforeExpiry how far out the warning is
+     * @param toOwner      when true the alert goes to the owner instead, so the
+     *                     gym can chase the renewal
+     */
+    public WhatsAppMessageLog sendExpiryReminder(Member member, int daysBeforeExpiry, boolean toOwner) {
+        String expiry = member.getMembershipExpiryDate() != null
+                ? member.getMembershipExpiryDate().toString() : "a date we don't have on file";
+        String daysText = daysBeforeExpiry <= 0
+                ? "today"
+                : "in " + daysBeforeExpiry + " day" + (daysBeforeExpiry == 1 ? "" : "s");
+        String planName = member.getPlan() != null ? member.getPlan().getName() : "Membership";
+        String amount = member.getMembershipAmount() != null
+                ? member.getMembershipAmount().toPlainString() : "0";
+
+        // Two distinct shapes: the member is told to renew, the owner is told
+        // who to chase. Args are passed positionally, so each format string
+        // declares exactly the placeholders it uses — a mismatch here prints a
+        // phone number where a date should be.
+        String message = toOwner
+                ? String.format(
+                        "EXPIRY ALERT\n\n%s (%s) expires %s (%s).\nPlan: %s\nAmount due: ₹%s\n\nRenew before they lapse.",
+                        member.getFullName(),
+                        member.getPhoneNumber(),
+                        expiry,
+                        daysText,
+                        planName,
+                        amount)
+                : String.format(
+                        "Hi %s,\n\nYour membership expires %s (%s).\nPlan: %s\nAmount due: ₹%s\n\nRenew to keep your access — reply here or pay at the desk.",
+                        member.getFullName(),
+                        expiry,
+                        daysText,
+                        planName,
+                        amount);
+
+        WhatsAppMessageLog.MessageType type = toOwner
+                ? WhatsAppMessageLog.MessageType.OWNER_ALERT
+                : WhatsAppMessageLog.MessageType.EXPIRY_REMINDER;
+
+        // Keyed to the expiry date AND the offset, so the sweep can recognise
+        // a message it already sent for this cycle without also suppressing the
+        // other offsets — keying on the date alone would let the 3-day notice
+        // silence the far more important "expires today" one.
+        // The offset is normalised here exactly as ExpiryAlertService does, so
+        // the two markers agree even for already-expired members (negative
+        // days, offset 0).
+        int markerOffset = daysBeforeExpiry > 0 ? daysBeforeExpiry : 0;
+        String marker = "expiry:" + expiry + ":d" + markerOffset;
+
+        if (toOwner) {
+            // Owner alerts go to the configured owner number, not the member's.
+            String owner = ownerWhatsAppNumber != null && !ownerWhatsAppNumber.isBlank()
+                    ? ownerWhatsAppNumber
+                    : member.getGym() != null ? member.getGym().getPhoneNumber() : member.getPhoneNumber();
+            return sendMessageTo(owner, message, type, member, marker);
+        }
+        return sendMessageTo(member.getPhoneNumber(), message, type, member, marker);
+    }
+
+    /** Backwards-compatible overload: the member-facing reminder. */
+    public WhatsAppMessageLog sendExpiryReminder(Member member, int daysBeforeExpiry) {
+        return sendExpiryReminder(member, daysBeforeExpiry, false);
+    }
+
+    /**
+     * Payment confirmation — the "paid" message the owner sends after taking a
+     * renewal, which re-activates the membership and tells the member they're
+     * covered for another cycle.
+     */
+    public WhatsAppMessageLog sendPaymentConfirmation(Member member, BigDecimal amount, String paymentMethod) {
+        String expiry = member.getMembershipExpiryDate() != null
+                ? member.getMembershipExpiryDate().toString() : "—";
+
+        String message = String.format(
+                "Hi %s,\n\nPayment of ₹%s received — thank you!\nMethod: %s\nYour membership is active until %s.\n\nSee you at the gym!",
+                member.getFullName(),
+                amount != null ? amount : BigDecimal.ZERO,
+                paymentMethod != null ? paymentMethod : "—",
+                expiry
+        );
+
+        return sendMessage(member, message, WhatsAppMessageLog.MessageType.PAYMENT_CONFIRMATION);
+    }
+
+    /** Send to a member, logging against their record. */
+    public WhatsAppMessageLog sendMessage(Member member, String message, WhatsAppMessageLog.MessageType messageType) {
+        if (member == null) {
+            return logFailure(null, message, messageType, "No member supplied");
+        }
+        return sendMessageTo(member.getPhoneNumber(), message, messageType, member, null);
+    }
+
+    /**
+     * Send to a bare phone number with no member attached — used by the
+     * webhook command replies, which answer whoever messaged the gym's
+     * WhatsApp number and may not be a member at all.
+     */
+    public WhatsAppMessageLog sendMessage(String phoneNumber, String message,
+                                          WhatsAppMessageLog.MessageType messageType) {
+        return sendMessageTo(phoneNumber, message, messageType, null, null);
+    }
+
+    public WhatsAppMessageLog sendMessageTo(String phoneNumber, String message,
+                                            WhatsAppMessageLog.MessageType messageType,
+                                            Member member) {
+        return sendMessageTo(phoneNumber, message, messageType, member, null);
+    }
+
+    /**
+     * Core send. Every message — whatever the driver — ends up in
+     * whatsapp_message_logs with its real status, so the owner has one honest
+     * audit trail across Meta, Twilio and the manual deep link.
+     *
+     * @param marker optional tag folded into metadata so callers can recognise
+     *               their own message later (the expiry sweep dedupes on it)
+     */
+    public WhatsAppMessageLog sendMessageTo(String phoneNumber, String message,
+                                            WhatsAppMessageLog.MessageType messageType,
+                                            Member member,
+                                            String marker) {
+        if (phoneNumber == null || phoneNumber.isBlank()) {
+            return logFailure(member, message, messageType, "Recipient has no phone number");
+        }
+
+        WhatsAppProvider provider = providerFactory.resolve(member != null && member.getGym() != null
+                ? member.getGym().getId() : null);
+
+        try {
+            String providerMessageId = provider.send(phoneNumber, message);
+
+            // The deep-link driver doesn't actually send — it returns a URL for
+            // the owner to tap. Recording it as SENT would be a lie in the log.
+            boolean manualTap = provider.id().equals(
+                    com.gym.backend.integration.whatsapp.provider.WaLinkProvider.ID);
+
+            WhatsAppMessageLog.WhatsAppMessageLogBuilder builder = WhatsAppMessageLog.builder()
+                    .member(member)
+                    .messageId(providerMessageId)
+                    .recipientPhone(phoneNumber)
+                    .messageType(messageType)
+                    .content(message)
+                    .status(manualTap
+                            ? WhatsAppMessageLog.MessageStatus.PENDING
+                            : WhatsAppMessageLog.MessageStatus.SENT)
+                    .sentTime(manualTap ? null : LocalDateTime.now())
+                    .metadata(marker != null
+                            ? "provider=" + provider.id() + " " + marker
+                            : "provider=" + provider.id());
+
+            if (manualTap) {
+                builder.errorMessage(MANUAL_SEND_PREFIX + providerMessageId);
+            }
+
+            return messageLogRepository.save(builder.build());
+
+        } catch (WhatsAppSendException e) {
+            log.warn("WhatsApp send to {} via {} failed: {}", phoneNumber, provider.id(), e.getMessage());
+            return logFailure(member, message, messageType,
+                    "[" + provider.id() + "] " + e.getMessage());
+        } catch (Exception e) {
+            // Unexpected failure (bad number format, DB hiccup) — still log it
+            // rather than letting it bubble into the business operation.
+            log.error("Unexpected WhatsApp failure for {}", phoneNumber, e);
+            return logFailure(member, message, messageType, e.getMessage());
+        }
+    }
+
+    /**
+     * The wa.me link for a message the owner still has to send by hand, or
+     * null when the driver sent it on its own.
+     */
+    public static String manualSendLink(WhatsAppMessageLog logEntry) {
+        if (logEntry == null || logEntry.getErrorMessage() == null
+                || !logEntry.getErrorMessage().startsWith(MANUAL_SEND_PREFIX)) {
+            return null;
+        }
+        return logEntry.getErrorMessage().substring(MANUAL_SEND_PREFIX.length());
+    }
+
+    private WhatsAppMessageLog logFailure(Member member, String message,
+                                          WhatsAppMessageLog.MessageType messageType, String error) {
+        return messageLogRepository.save(WhatsAppMessageLog.builder()
+                .member(member)
+                .messageId("none")
+                .recipientPhone(member != null ? member.getPhoneNumber() : "unknown")
+                .messageType(messageType)
+                .content(message)
+                .status(WhatsAppMessageLog.MessageStatus.FAILED)
+                .errorMessage(error)
+                .createdAt(LocalDateTime.now())
+                .build());
+    }
+
+    public boolean isOwnerWhatsAppNumber(String phoneNumber) {
+        return ownerWhatsAppNumber != null
+                && MetaWhatsAppProvider.normalize(ownerWhatsAppNumber)
+                        .equals(MetaWhatsAppProvider.normalize(phoneNumber));
+    }
+
+    /** Convenience for callers that only have an id. */
+    public WhatsAppMessageLog sendWelcomeMessage(UUID memberId) {
+        return memberRepository.findById(memberId)
+                .map(this::sendWelcomeMessage)
+                .orElseGet(() -> logFailure(null, "", WhatsAppMessageLog.MessageType.WELCOME,
+                        "Member " + memberId + " not found"));
+    }
+}
