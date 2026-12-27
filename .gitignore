@@ -11,6 +11,9 @@ target/
 # Logs
 *.log
 logs/
+# Error dumps from failed runs (e.g. backend/startup-error.txt)
+startup-error.txt
+*.err.txt
 
 # Environment
 .env
