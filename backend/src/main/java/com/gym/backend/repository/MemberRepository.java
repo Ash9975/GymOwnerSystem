@@ -20,6 +20,9 @@ public interface MemberRepository extends JpaRepository<Member, UUID> {
 
     Optional<Member> findByPhoneNumberAndGymId(String phoneNumber, UUID gymId);
 
+    /** Resolves the /pay/{token} link a member was sent on WhatsApp. */
+    Optional<Member> findByPaymentToken(String paymentToken);
+
     /**
      * Duplicate detection across phone-number formats.
      *

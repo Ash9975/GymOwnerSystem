@@ -20,14 +20,20 @@ import java.time.LocalDate;
 import java.util.UUID;
 
 /**
- * The renewal half of the loop: owner takes the money, hits "paid", the
- * membership rolls forward and the member gets their confirmation on WhatsApp.
+ * The renewal half of the loop: the money arrives — the owner taps "paid", or
+ * Razorpay confirms an online payment — the membership rolls forward and the
+ * member gets their confirmation on WhatsApp.
  *
  * <p>Extending from the later of today or the current expiry matters. Renewing
  * three days early and counting those three days as lost is how a gym quietly
  * gives away membership; renewing late and backdating is how a member gets
  * billed for a gap they never had. Starting from max(today, expiry) handles
  * both.
+ *
+ * <p>Both entry points funnel into {@link #performRenewal}, because the owner
+ * pressing "renew" and a member paying through the link are the same business
+ * event and must produce the same rows. The only thing the online path adds is
+ * a transaction id to be idempotent against.
  */
 @Service
 @RequiredArgsConstructor
@@ -39,7 +45,9 @@ public class MembershipRenewalService {
     private final MembershipRepository membershipRepository;
     private final PaymentRepository paymentRepository;
     private final WhatsAppService whatsAppService;
+    private final AuditLogService auditLogService;
 
+    /** Owner confirms in the dashboard. */
     public RenewMembershipResponse renew(RenewMembershipRequest request, UUID gymId, UUID ownerId) {
         Member member = memberRepository.findById(request.getMemberId())
                 .orElseThrow(() -> new ResourceNotFoundException("Member", "id", request.getMemberId()));
@@ -53,6 +61,67 @@ public class MembershipRenewalService {
             throw new IllegalStateException("Member has no membership plan assigned");
         }
 
+        BigDecimal amount = request.getAmount() != null
+                ? request.getAmount()
+                : (plan.getBasePrice() != null ? plan.getBasePrice() : BigDecimal.ZERO);
+
+        return performRenewal(
+                member,
+                amount,
+                parseMethod(request.getPaymentMethod()),
+                request.getNotes(),
+                ownerId != null ? ownerId.toString() : "SYSTEM",
+                null, // an owner tap is never replayed, so nothing to be idempotent against
+                "OWNER_RENEWAL");
+    }
+
+    /**
+     * A payment taken through the member's public /pay page or the webhook.
+     *
+     * @param transactionId Razorpay's payment id. This is what makes the call
+     *                      safe to repeat: Razorpay retries, and a duplicate
+     *                      must be recognised rather than renew twice.
+     */
+    public RenewMembershipResponse renewOnline(Member member, BigDecimal amount,
+                                               Payment.PaymentMethod method,
+                                               String transactionId, String notes,
+                                               String recordedBy) {
+        if (member.getPlan() == null) {
+            throw new IllegalStateException("Member has no membership plan assigned");
+        }
+        return performRenewal(member, amount, method, notes, recordedBy, transactionId, "ONLINE_RENEWAL");
+    }
+
+    /**
+     * The one place a membership is extended.
+     *
+     * <p>Idempotency is checked before anything is written: the payment row
+     * for this transaction id is the record that the money has already been
+     * turned into membership time. Re-extending on a retry would hand the
+     * member free months for Razorpay being thorough.
+     */
+    private RenewMembershipResponse performRenewal(Member member, BigDecimal amount,
+                                                   Payment.PaymentMethod method, String notes,
+                                                   String recordedBy, String transactionId,
+                                                   String action) {
+        if (transactionId != null) {
+            var existing = paymentRepository.findByTransactionId(transactionId);
+            if (existing.isPresent()) {
+                log.info("Ignoring duplicate renewal for transaction {} (member {})",
+                        transactionId, member.getId());
+                return RenewMembershipResponse.builder()
+                        .memberId(member.getId())
+                        .newExpiryDate(member.getMembershipExpiryDate())
+                        .amount(existing.get().getAmount())
+                        .paymentId(existing.get().getId())
+                        .whatsappStatus("SKIPPED")
+                        .message("This payment was already recorded — membership unchanged.")
+                        .alreadyProcessed(true)
+                        .build();
+            }
+        }
+
+        var plan = member.getPlan();
         LocalDate today = LocalDate.now();
         LocalDate currentExpiry = member.getMembershipExpiryDate();
 
@@ -62,19 +131,20 @@ public class MembershipRenewalService {
                 : today;
 
         LocalDate newExpiry = base.plusMonths(plan.getDurationMonths());
-        BigDecimal amount = request.getAmount() != null
-                ? request.getAmount()
-                : (plan.getBasePrice() != null ? plan.getBasePrice() : BigDecimal.ZERO);
+        if (amount == null || amount.signum() <= 0) {
+            amount = plan.getBasePrice() != null ? plan.getBasePrice() : BigDecimal.ZERO;
+        }
 
         // Record the payment first so the confirmation quote and the ledger agree.
         Payment payment = paymentRepository.save(Payment.builder()
                 .member(member)
                 .amount(amount)
-                .paymentMethod(parseMethod(request.getPaymentMethod()))
+                .paymentMethod(method)
                 .paymentStatus(Payment.PaymentStatus.COMPLETED)
+                .transactionId(transactionId)
                 .paymentDate(today)
-                .notes(request.getNotes())
-                .recordedBy(ownerId != null ? ownerId.toString() : "SYSTEM")
+                .notes(notes)
+                .recordedBy(recordedBy)
                 .gym(member.getGym())
                 .build());
 
@@ -106,9 +176,13 @@ public class MembershipRenewalService {
         member.setIsActive(true);
         memberRepository.save(member);
 
+        auditLogService.recordMember(action, member.getId(),
+                String.format("₹%s via %s, extended to %s (payment %s)",
+                        com.gym.backend.util.Money.display(amount), method, newExpiry, payment.getId()),
+                recordedBy);
+
         // Tell the member they're paid up. Best-effort: the renewal itself must
         // not fail because WhatsApp did.
-        var method = parseMethod(request.getPaymentMethod());
         var logEntry = sendConfirmation(member, amount, method);
 
         log.info("Member {} renewed to {} (payment {})", member.getId(), newExpiry, payment.getId());

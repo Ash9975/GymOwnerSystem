@@ -44,10 +44,14 @@ public class ExpiryAlertService {
     private final WhatsAppService whatsAppService;
 
     /**
-     * Hourly sweep. Off-peak by design: the cron avoids the top of the hour so
-     * it doesn't collide with whatever else the deployment runs then.
+     * Hourly sweep, at a minute chosen to avoid the top of the hour so it
+     * doesn't collide with whatever else the deployment runs then.
+     *
+     * <p>Overridable rather than hardcoded so a deployment can move it — and
+     * so the behaviour can be exercised on demand instead of waiting out an
+     * hour to see whether a reminder actually went.
      */
-    @Scheduled(cron = "0 17 * * * *")
+    @Scheduled(cron = "${app.scheduling.expiry-alert-cron:0 17 * * * *}")
     @Transactional
     public void runSweep() {
         LocalDate today = LocalDate.now();

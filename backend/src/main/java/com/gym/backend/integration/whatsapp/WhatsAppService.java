@@ -8,6 +8,7 @@ import com.gym.backend.integration.whatsapp.provider.WhatsAppProviderFactory;
 import com.gym.backend.integration.whatsapp.provider.WhatsAppSendException;
 import com.gym.backend.repository.MemberRepository;
 import com.gym.backend.repository.WhatsAppMessageLogRepository;
+import com.gym.backend.service.MemberPaymentLinkService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -51,6 +52,7 @@ public class WhatsAppService {
     private final MemberRepository memberRepository;
     private final WhatsAppMessageLogRepository messageLogRepository;
     private final WhatsAppProviderFactory providerFactory;
+    private final MemberPaymentLinkService paymentLinkService;
 
     /** Welcome message on joining. */
     public WhatsAppMessageLog sendWelcomeMessage(Member member) {
@@ -108,10 +110,9 @@ public class WhatsAppService {
                 ? "today"
                 : "in " + daysBeforeExpiry + " day" + (daysBeforeExpiry == 1 ? "" : "s");
         String planName = member.getPlan() != null ? member.getPlan().getName() : "Membership";
-        String amount = member.getMembershipAmount() != null
-                ? member.getMembershipAmount().toPlainString() : "0";
+        String amount = com.gym.backend.util.Money.display(member.getMembershipAmount());
 
-        // Two distinct shapes: the member is told to renew, the owner is told
+        // Two distinct shapes: the member is told how to pay, the owner is told
         // who to chase. Args are passed positionally, so each format string
         // declares exactly the placeholders it uses — a mismatch here prints a
         // phone number where a date should be.
@@ -125,12 +126,13 @@ public class WhatsAppService {
                         planName,
                         amount)
                 : String.format(
-                        "Hi %s,\n\nYour membership expires %s (%s).\nPlan: %s\nAmount due: ₹%s\n\nRenew to keep your access — reply here or pay at the desk.",
+                        "Hi %s,\n\nYour membership expires %s (%s).\nPlan: %s\nAmount due: ₹%s\n\n%s",
                         member.getFullName(),
                         expiry,
                         daysText,
                         planName,
-                        amount);
+                        amount,
+                        renewalCallToAction(member));
 
         WhatsAppMessageLog.MessageType type = toOwner
                 ? WhatsAppMessageLog.MessageType.OWNER_ALERT
@@ -162,6 +164,32 @@ public class WhatsAppService {
     }
 
     /**
+     * How a member actually pays, given in the reminder itself.
+     *
+     * <p>The link is the whole point of the message — a reminder that only
+     * says "you owe money" makes the member do the work of finding the page.
+     * Minting it is best-effort: a failure here must not cost the member their
+     * warning that the membership is about to lapse, so they get the desk
+     * fallback instead.
+     */
+    private String renewalCallToAction(Member member) {
+        String link;
+        try {
+            link = paymentLinkService.linkFor(member);
+        } catch (Exception e) {
+            log.warn("Could not build a payment link for member {}: {}",
+                    member.getId(), e.getMessage());
+            link = null;
+        }
+
+        if (link == null || link.isBlank()) {
+            return "Renew to keep your access — reply here or pay at the desk.";
+        }
+        return "Pay online in a minute:\n" + link
+                + "\n\nOr pay at the desk — reply here if you have any questions.";
+    }
+
+    /**
      * Payment confirmation — the "paid" message the owner sends after taking a
      * renewal, which re-activates the membership and tells the member they're
      * covered for another cycle.
@@ -173,7 +201,7 @@ public class WhatsAppService {
         String message = String.format(
                 "Hi %s,\n\nPayment of ₹%s received — thank you!\nMethod: %s\nYour membership is active until %s.\n\nSee you at the gym!",
                 member.getFullName(),
-                amount != null ? amount : BigDecimal.ZERO,
+                amount != null ? com.gym.backend.util.Money.display(amount) : "0",
                 paymentMethod != null ? paymentMethod : "—",
                 expiry
         );

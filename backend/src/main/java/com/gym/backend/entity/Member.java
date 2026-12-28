@@ -60,6 +60,19 @@ public class Member {
     @Column(name = "qr_code")
     private String qrCode;
 
+    /**
+     * Unguessable handle for the member's public renewal page, handed out on
+     * WhatsApp as /pay/{token}. Generated on first use rather than at
+     * creation, so no row has to carry one until something actually links
+     * to it.
+     */
+    @Column(name = "payment_token")
+    private String paymentToken;
+
+    /** The Razorpay order currently open for this member's renewal. */
+    @Column(name = "razorpay_order_id")
+    private String razorpayOrderId;
+
     @ManyToOne
     @JoinColumn(name = "gym_id")
     private Gym gym;

@@ -39,6 +39,9 @@ app:
   # Origin the printed registration QR points at. Swap for your public IP or
   # domain before printing posters — members scan this to join.
   public-base-url: ${PUBLIC_BASE_URL:http://localhost:5173}
+  scheduling:
+    # When the membership-expiry WhatsApp sweep runs. Default: hourly, at :17.
+    expiry-alert-cron: ${EXPIRY_ALERT_CRON:0 17 * * * *}
   whatsapp:
     api-url: https://graph.facebook.com/v19.0
     business-account-id: ${WHATSAPP_BUSINESS_ACCOUNT_ID:}

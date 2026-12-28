@@ -21,4 +21,10 @@ public class RenewMembershipResponse {
     private UUID paymentId;
     private String whatsappStatus;
     private String message;
+    /**
+     * True when this exact payment had already been recorded — Razorpay
+     * retries the webhook, and a member tapping "pay" twice must not extend
+     * the membership twice either.
+     */
+    private boolean alreadyProcessed;
 }

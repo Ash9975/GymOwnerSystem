@@ -14,6 +14,9 @@ import { MorePage } from '@pages/more';
 // Public: reached by scanning the printed QR, so it must not sit inside the
 // owner shell or behind ProtectedRoute.
 import { RegisterPage } from '@pages/register';
+// Renewal page behind the link in an expiry reminder — also public, also
+// reached with no account, only the token in the member's WhatsApp.
+import { PayPage } from '@pages/pay';
 
 // The scanner pulls in jsQR (~150kB of decode logic) that nobody else needs,
 // so it loads on demand rather than sitting in the first paint.
@@ -93,6 +96,8 @@ export const App: React.FC = () => {
       <Route path="/login" element={<LoginPage />} />
       {/* QR landing page for prospective members */}
       <Route path="/register" element={<RegisterPage />} />
+      {/* Member renewal, opened from the expiry reminder's payment link */}
+      <Route path="/pay/:token" element={<PayPage />} />
 
       {/* Everything else requires the owner to be signed in */}
       <Route
