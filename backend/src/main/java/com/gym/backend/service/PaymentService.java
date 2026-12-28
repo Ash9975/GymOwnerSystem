@@ -42,6 +42,15 @@ public class PaymentService {
             throw new SecurityException("Access denied to this member");
         }
 
+        // payments.transaction_id is unique by migration V8. Rejecting a
+        // repeat here turns an opaque 500 from the database into a sentence
+        // the owner can act on.
+        if (request.getTransactionId() != null && !request.getTransactionId().isBlank()
+                && paymentRepository.findByTransactionId(request.getTransactionId()).isPresent()) {
+            throw new com.gym.backend.exception.BadRequestException(
+                    "A payment with transaction id '" + request.getTransactionId() + "' already exists.");
+        }
+
         // Create payment record
         Payment payment = Payment.builder()
                 .member(member)
@@ -129,11 +138,5 @@ public class PaymentService {
         }
 
         paymentRepository.delete(payment);
-    }
-
-    public PaymentDTO verifyRazorpayPayment(String orderId, String paymentId, String signature, String webhookSecret) {
-        // TODO: Implement Razorpay signature verification
-        // This method should be called by the Razorpay webhook handler
-        return null;
     }
 }

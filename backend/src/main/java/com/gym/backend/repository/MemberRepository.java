@@ -24,6 +24,12 @@ public interface MemberRepository extends JpaRepository<Member, UUID> {
     Optional<Member> findByPaymentToken(String paymentToken);
 
     /**
+     * Binds an incoming Razorpay webhook to the member whose renewal order it
+     * settles. The order id was stored when the checkout was opened.
+     */
+    Optional<Member> findByRazorpayOrderId(String razorpayOrderId);
+
+    /**
      * Duplicate detection across phone-number formats.
      *
      * <p>New registrations store E.164 ({@code +919876543210}); rows written

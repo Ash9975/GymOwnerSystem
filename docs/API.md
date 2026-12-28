@@ -182,13 +182,44 @@ Get paginated list of payments.
 
 Update payment status (for verified Razorpay payments).
 
+If `transactionId` is supplied it must be unique — a repeat returns
+`400 Bad Request` rather than a database error (the column is enforced
+unique by migration V8).
+
 ---
 
 ## Webhooks
 
 ### POST /api/webhooks/razorpay
 
-Razorpay payment webhook.
+Razorpay server-to-server callback. No authentication header — the proof
+is the `X-Razorpay-Signature` header: HMAC-SHA256 of the **raw request
+body** under the gym's Razorpay webhook secret (falling back to
+`RAZORPAY_WEBHOOK_SECRET`). Configure the same secret in the Razorpay
+dashboard under *Settings → Webhooks*.
+
+Point Razorpay at this URL and subscribe to `payment.captured` (also
+handles `payment.success`, `payment.failed`, `payment.refund`).
+
+| Response | Meaning |
+|---|---|
+| `200` | Event understood and handled (or recognised as a replay, or nothing of ours to act on) — do not retry |
+| `400` | Malformed payload |
+| `403` | Missing/invalid signature, **or no webhook secret configured** (verification fails closed) |
+| `500` | Processing failed transiently — Razorpay will retry |
+
+Behaviour of `payment.captured`:
+
+- **Renewal order** → payment recorded, membership extended from
+  `max(today, current expiry)`, WhatsApp receipt queued, `AuditLog`
+  written (`ONLINE_RENEWAL`). Idempotent by Razorpay's payment id: a
+  replay returns `200 "Already processed"` and never extends twice —
+  enforced both in service code and by a unique index on
+  `payments.transaction_id`.
+- **Join-request order** → payment recorded against the registration
+  (`razorpay_payment_id` set); the owner still approves the join as
+  usual. The browser-side confirmation, if it arrives too, is a no-op.
+- **Unknown order** → `200` with a warning in the log.
 
 ### POST /api/webhook/whatsapp
 

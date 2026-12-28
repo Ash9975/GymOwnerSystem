@@ -1,78 +1,56 @@
 package com.gym.backend.controller;
 
-import com.gym.backend.entity.Payment;
-import com.gym.backend.repository.PaymentRepository;
 import com.gym.backend.service.RazorpayPaymentService;
-import com.gym.backend.service.PaymentService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.servlet.http.HttpServletRequest;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.stream.Collectors;
 
+/**
+ * Razorpay's server-to-server callback: payment captured, failed, or
+ * refunded.
+ *
+ * <p>Deliberately thin. The signature check and everything it authorises
+ * live in {@link RazorpayPaymentService}, because verifying a body and then
+ * acting on it in two different classes is how the act drifts away from the
+ * proof. The one job here is reading the raw body exactly as Razorpay sent
+ * it — the HMAC covers those bytes, so nothing may re-serialise them.
+ *
+ * <p>Non-2xx responses make Razorpay retry, which is the behaviour we want
+ * for genuine failures and the reason unfixable events are acknowledged
+ * with 200 after being logged instead of bounced forever.
+ */
 @RestController
 @RequestMapping("/api/webhooks/razorpay")
 @RequiredArgsConstructor
 @Slf4j
 public class RazorpayWebhookController {
 
-    private final PaymentRepository paymentRepository;
     private final RazorpayPaymentService razorpayPaymentService;
-    private final PaymentService paymentService;
 
     @PostMapping
     public ResponseEntity<String> handleWebhook(HttpServletRequest request) {
+        String signature = request.getHeader("X-Razorpay-Signature");
+
+        String body;
         try {
-            String signature = request.getHeader("X-Razorpay-Signature");
+            body = request.getReader().lines().collect(Collectors.joining());
+        } catch (Exception e) {
+            log.error("Could not read Razorpay webhook body: {}", e.getMessage());
+            return ResponseEntity.status(500).body("Could not read request body");
+        }
 
-            // Read request body
-            String body = request.getReader().lines()
-                    .collect(Collectors.joining());
-
-            // Verify signature
-            if (!verifySignature(body, signature)) {
-                log.warn("Invalid Razorpay webhook signature");
-                return ResponseEntity.status(403).body("Invalid signature");
-            }
-
-            // Process webhook
-            razorpayPaymentService.processWebhook(body);
-
-            return ResponseEntity.ok("OK");
+        try {
+            var result = razorpayPaymentService.processWebhook(body, signature);
+            return ResponseEntity.status(result.status()).body(result.message());
         } catch (Exception e) {
             log.error("Error processing Razorpay webhook: {}", e.getMessage(), e);
             return ResponseEntity.status(500).body("Error processing webhook");
         }
-    }
-
-    private boolean verifySignature(String body, String signature) {
-        try {
-            String webhookSecret = System.getenv("RAZORPAY_WEBHOOK_SECRET");
-            if (webhookSecret == null) {
-                log.warn("RAZORPAY_WEBHOOK_SECRET not configured");
-                return true; // Skip verification in development
-            }
-
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-            byte[] hash = digest.digest((body + webhookSecret).getBytes(StandardCharsets.UTF_8));
-            String generatedSignature = bytesToHex(hash);
-
-            return generatedSignature.equals(signature);
-        } catch (Exception e) {
-            log.error("Error verifying Razorpay signature: {}", e.getMessage());
-            return false;
-        }
-    }
-
-    private String bytesToHex(byte[] bytes) {
-        StringBuilder result = new StringBuilder();
-        for (byte b : bytes) {
-            result.append(String.format("%02x", b));
-        }
-        return result.toString();
     }
 }

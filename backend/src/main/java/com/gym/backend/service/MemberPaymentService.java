@@ -1,6 +1,7 @@
 package com.gym.backend.service;
 
 import com.gym.backend.dto.MemberPaymentDetailsDTO;
+import com.gym.backend.dto.RenewMembershipResponse;
 import com.gym.backend.dto.RenewPaymentVerifyRequestDTO;
 import com.gym.backend.dto.RazorpayOrderResponseDTO;
 import com.gym.backend.entity.Member;
@@ -12,6 +13,7 @@ import com.gym.backend.repository.PaymentRepository;
 import com.gym.backend.util.Money;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -134,13 +136,8 @@ public class MemberPaymentService {
         }
 
         BigDecimal amount = renewalAmount(member);
-        var response = renewalService.renewOnline(
-                member,
-                amount,
-                Payment.PaymentMethod.RAZORPAY,
-                request.getPaymentId(),
-                "Paid online via the renewal link",
-                "MEMBER_SELF");
+        var response = renewIdempotently(member, amount, request.getPaymentId(),
+                "Paid online via the renewal link");
 
         // The order is spent either way — clearing it means a replayed
         // verification can't reopen a settled bill.
@@ -162,8 +159,7 @@ public class MemberPaymentService {
      * membership time — same shape as a fresh success, so a retried call
      * cannot be told apart from the original by the caller.
      */
-    private Map<String, Object> alreadyProcessed(Member member, Payment payment) {
-        Map<String, Object> out = new LinkedHashMap<>();
+    private Map<String, Object> alreadyProcessed(Member member, Payment payment) {        Map<String, Object> out = new LinkedHashMap<>();
         out.put("memberId", member.getId());
         out.put("newExpiryDate", member.getMembershipExpiryDate());
         out.put("amount", Money.normalize(payment.getAmount()));
@@ -171,6 +167,37 @@ public class MemberPaymentService {
         out.put("whatsappStatus", "SKIPPED");
         out.put("message", "This payment was already recorded — membership unchanged.");
         return out;
+    }
+
+    /**
+     * Renew, treating a lost recording race as "already recorded".
+     *
+     * <p>The unique index on payments.transaction_id (V8) means the browser's
+     * confirmation and Razorpay's webhook arriving in the same second cannot
+     * both insert: the loser gets a constraint violation rather than a second
+     * renewal. Reading the winner's row and answering with it keeps that race
+     * invisible to the member — they see "already recorded", not a 500.
+     */
+    private RenewMembershipResponse renewIdempotently(Member member, BigDecimal amount,
+                                                      String paymentId, String notes) {
+        try {
+            return renewalService.renewOnline(member, amount, Payment.PaymentMethod.RAZORPAY,
+                    paymentId, notes, "MEMBER_SELF");
+        } catch (DataIntegrityViolationException raceLost) {
+            var winner = paymentRepository.findByTransactionId(paymentId)
+                    .orElseThrow(() -> raceLost);
+            var fresh = memberRepository.findById(member.getId()).orElse(member);
+            log.info("Lost the recording race for payment {} — answered from the existing row", paymentId);
+            return RenewMembershipResponse.builder()
+                    .memberId(fresh.getId())
+                    .newExpiryDate(fresh.getMembershipExpiryDate())
+                    .amount(winner.getAmount())
+                    .paymentId(winner.getId())
+                    .whatsappStatus("SKIPPED")
+                    .message("This payment was already recorded — membership unchanged.")
+                    .alreadyProcessed(true)
+                    .build();
+        }
     }
 
     private Member requireMember(String token) {
@@ -185,8 +212,12 @@ public class MemberPaymentService {
      * What this renewal costs: the current plan price, falling back to the
      * amount already on the member. A gym with no price configured gets a
      * clear refusal rather than a checkout for ₹0.
+     *
+     * <p>Package-visible: the webhook prices the same renewal the /pay page
+     * does, so a member cannot be charged one amount in the browser and
+     * recorded as another when the webhook arrives first.
      */
-    private static BigDecimal renewalAmount(Member member) {
+    static BigDecimal renewalAmount(Member member) {
         if (member.getPlan() != null && member.getPlan().getBasePrice() != null
                 && member.getPlan().getBasePrice().signum() > 0) {
             return member.getPlan().getBasePrice();

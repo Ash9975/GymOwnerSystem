@@ -34,7 +34,13 @@ public class SecurityConfig {
                         .requestMatchers("/api/auth/change-password").authenticated()
                         .requestMatchers("/api/auth/**").permitAll()
                         .requestMatchers("/api/public/**").permitAll()
+                        // Razorpay and Meta call these with no JWT; the
+                        // singular rule below covers Meta's path, the plural
+                        // one Razorpay's (the controllers differ only by an
+                        // "s", which is exactly the kind of detail that turns
+                        // a live webhook into a silent 401).
                         .requestMatchers("/api/webhook/**").permitAll()
+                        .requestMatchers("/api/webhooks/**").permitAll()
                         .requestMatchers("/actuator/health").permitAll()
                         .anyRequest().authenticated()
                 )

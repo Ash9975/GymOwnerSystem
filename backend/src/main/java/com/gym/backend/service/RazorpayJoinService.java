@@ -106,12 +106,6 @@ public class RazorpayJoinService {
             throw new BadRequestException("This join request is not linked to a gym.");
         }
 
-        // Idempotent: Razorpay retries, and a member tapping "pay" twice must
-        // not produce two payment rows for one membership.
-        if (registration.getRazorpayPaymentId() != null) {
-            return paidResponse(registration, true);
-        }
-
         if (registration.getRazorpayOrderId() == null
                 || !registration.getRazorpayOrderId().equals(request.getOrderId())) {
             throw new BadRequestException("This payment does not match the join request.");
@@ -128,6 +122,35 @@ public class RazorpayJoinService {
             throw new BadRequestException("Could not verify that payment. Nothing was recorded.");
         }
 
+        return recordPayment(registration, request.getOrderId(), request.getPaymentId());
+    }
+
+    /**
+     * Record the money and mark the join paid — the half of {@link #verify}
+     * that runs after the signature has been proven.
+     *
+     * <p>Public because the Razorpay webhook reaches the same point from the
+     * other direction: its HMAC over the raw body already proves the payload,
+     * so it skips the checkout signature but must not skip the binding checks
+     * or produce different rows.
+     *
+     * <p>Idempotent: a replay (browser callback after the webhook, or Razorpay
+     * retrying) answers the same way the first call did.
+     */
+    @Transactional
+    public Map<String, Object> recordPayment(PublicRegistrationRequest registration,
+                                             String orderId, String paymentId) {
+        if (registration.getRazorpayPaymentId() != null) {
+            return paidResponse(registration, true);
+        }
+
+        // The order has to be the one opened for this join — a payment for
+        // some other order must not mark this one paid.
+        if (registration.getRazorpayOrderId() == null
+                || !registration.getRazorpayOrderId().equals(orderId)) {
+            throw new BadRequestException("This payment does not match the join request.");
+        }
+
         MembershipPlan plan = planFor(registration);
         BigDecimal amount = plan.getBasePrice() != null ? plan.getBasePrice() : BigDecimal.ZERO;
 
@@ -137,18 +160,18 @@ public class RazorpayJoinService {
                 .amount(amount)
                 .paymentMethod(Payment.PaymentMethod.RAZORPAY)
                 .paymentStatus(Payment.PaymentStatus.COMPLETED)
-                .transactionId(request.getPaymentId())
+                .transactionId(paymentId)
                 .paymentDate(LocalDate.now())
                 .notes("Paid online for join request " + registration.getId())
                 .recordedBy("RAZORPAY")
                 .gym(registration.getGym())
                 .build());
 
-        registration.setRazorpayPaymentId(request.getPaymentId());
+        registration.setRazorpayPaymentId(paymentId);
         registrationRepository.save(registration);
 
         log.info("Registration {} paid online: order {} payment {} (payment {})",
-                registration.getId(), request.getOrderId(), request.getPaymentId(), payment.getId());
+                registration.getId(), orderId, paymentId, payment.getId());
 
         return paidResponse(registration, false);
     }
