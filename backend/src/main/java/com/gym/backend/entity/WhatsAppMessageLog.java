@@ -63,6 +63,14 @@ public class WhatsAppMessageLog {
     }
 
     public enum MessageStatus {
+        /**
+         * Accepted and written to the log, but nothing has been handed to a
+         * provider yet — no provider is configured, so the message waits for
+         * the owner to tap it out from the stored link (or for credentials to
+         * be added). Never a failure: the business operation that triggered it
+         * succeeded regardless.
+         */
+        QUEUED,
         SENT, DELIVERED, READ, FAILED, PENDING
     }
 }

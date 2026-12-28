@@ -2,6 +2,7 @@ package com.gym.backend.controller;
 
 import com.gym.backend.dto.PendingRegistrationDTO;
 import com.gym.backend.dto.PublicRegistrationRequestDTO;
+import com.gym.backend.dto.PublicRegistrationResponseDTO;
 import com.gym.backend.entity.PublicRegistrationRequest;
 import com.gym.backend.repository.MembershipPlanRepository;
 import com.gym.backend.service.QRRegistrationService;
@@ -52,17 +53,18 @@ public class QRRegistrationController {
     }
 
     @PostMapping("/register")
-    public ResponseEntity<Void> registerMember(
+    public ResponseEntity<PublicRegistrationResponseDTO> registerMember(
             @Valid @RequestBody PublicRegistrationRequestDTO request,
             @RequestHeader(value = "X-Forwarded-For", required = false) String ipAddress) {
 
-        PublicRegistrationRequest registration = qrRegistrationService.createRegistrationRequest(
+        PublicRegistrationResponseDTO result = qrRegistrationService.createRegistrationRequest(
                 request, ipAddress != null ? ipAddress.split(",")[0].trim() : "unknown"
         );
 
-        // TODO: Send confirmation email or notification to gym owner
-
-        return ResponseEntity.ok().build();
+        int statusCode = PublicRegistrationResponseDTO.STATUS_REGISTERED.equals(result.getStatus())
+                ? 201
+                : 200;
+        return ResponseEntity.status(statusCode).body(result);
     }
 
     /**

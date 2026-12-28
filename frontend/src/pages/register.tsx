@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { Dumbbell, Check, ArrowRight, Loader2, Phone, User, Mail, XCircle } from 'lucide-react';
+import { Dumbbell, Check, ArrowRight, Loader2, Phone, User, Mail, XCircle, RefreshCw } from 'lucide-react';
 import api from '@/services/api';
 import type { MembershipPlan } from '@/types';
 
@@ -24,6 +24,20 @@ interface RazorpayOrder {
   currency: string;
   keyId: string;
   description: string;
+}
+
+/** What the join form's POST /public/register answers with. */
+interface RegisterResponse {
+  /** REGISTERED = a member was created; RENEWAL_REQUIRED = already on file. */
+  status: 'REGISTERED' | 'RENEWAL_REQUIRED';
+  registrationId: string | null;
+  memberId: string | null;
+  message: string;
+  whatsappStatus?: string | null;
+  whatsappLink?: string | null;
+  expiryDate?: string | null;
+  planName?: string | null;
+  amountDue?: number | null;
 }
 
 /**
@@ -56,8 +70,16 @@ export const RegisterPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<
-    { reference: string; paid: boolean; paymentSkipped: boolean } | null
+    {
+      reference: string;
+      paid: boolean;
+      paymentSkipped: boolean;
+      whatsappStatus?: string | null;
+    } | null
   >(null);
+  // Set instead of a result when this number already belongs to a member:
+  // nothing was created, so there is no reference and no checkout to run.
+  const [renewal, setRenewal] = useState<RegisterResponse | null>(null);
 
   useEffect(() => {
     if (!gymId) {
@@ -103,8 +125,11 @@ export const RegisterPage: React.FC = () => {
     [plans, selectedPlanId]
   );
 
-  // 10-15 digits, matching the server-side @Pattern so we fail before the round trip.
-  const phoneValid = /^[0-9]{10,15}$/.test(phoneNumber);
+  // Mirrors the server's Indian-mobile rule (PhoneNumberUtil): a 10-digit
+  // national number starting 6-9, or the same with the 91 country code.
+  // Fails before the round trip; the server still has the final say.
+  const phoneValid =
+    /^[6-9][0-9]{9}$/.test(phoneNumber) || /^91[6-9][0-9]{9}$/.test(phoneNumber);
   const payingOnline = paymentMethod === 'RAZORPAY';
   const onlineBlocked = payingOnline && onlineAvailable === false;
   const canSubmit = Boolean(fullName.trim() && phoneValid && selectedPlanId && !submitting && !onlineBlocked);
@@ -119,7 +144,7 @@ export const RegisterPage: React.FC = () => {
     try {
       // 1. Get in the queue. Same request either way — only the payment step
       //    branches, and the owner approves both.
-      const res = await api.post<{ registrationId: string }>('/public/register', {
+      const res = await api.post<RegisterResponse>('/public/register', {
         fullName: fullName.trim(),
         phoneNumber,
         email: email.trim() || undefined,
@@ -127,10 +152,25 @@ export const RegisterPage: React.FC = () => {
         gymId,
         paymentMethod,
       });
-      const registrationId = res.data.registrationId;
+      const data = res.data;
+
+      // This number already belongs to a member of this gym. The server
+      // created no second member and no registration, so there is no
+      // reference and nothing to check out — show the renewal prompt.
+      if (data.status === 'RENEWAL_REQUIRED') {
+        setRenewal(data);
+        return;
+      }
+
+      const registrationId = data.registrationId as string;
 
       if (!payingOnline) {
-        setResult({ reference: registrationId, paid: false, paymentSkipped: false });
+        setResult({
+          reference: registrationId,
+          paid: false,
+          paymentSkipped: false,
+          whatsappStatus: data.whatsappStatus,
+        });
         return;
       }
 
@@ -150,7 +190,12 @@ export const RegisterPage: React.FC = () => {
       if (!checkout) {
         // Closed or failed. The join request already exists, so show the
         // reference and say plainly that no money changed hands.
-        setResult({ reference: registrationId, paid: false, paymentSkipped: true });
+        setResult({
+          reference: registrationId,
+          paid: false,
+          paymentSkipped: true,
+          whatsappStatus: data.whatsappStatus,
+        });
         return;
       }
 
@@ -162,7 +207,12 @@ export const RegisterPage: React.FC = () => {
         signature: checkout.razorpay_signature,
       });
 
-      setResult({ reference: registrationId, paid: true, paymentSkipped: false });
+      setResult({
+        reference: registrationId,
+        paid: true,
+        paymentSkipped: false,
+        whatsappStatus: data.whatsappStatus,
+      });
     } catch (err: any) {
       const detail =
         err?.response?.data?.message ||
@@ -173,6 +223,48 @@ export const RegisterPage: React.FC = () => {
       setSubmitting(false);
     }
   };
+
+  // ── Already on file ──────────────────────────────────────────────────────
+  // Same phone + same gym: the server created no second member, so there is
+  // no reference to show and no checkout to open. Offer the renewal instead.
+  if (renewal) {
+    return (
+      <Shell>
+        <div className="rounded-xl border border-warning/40 bg-warning/10 p-6 text-center">
+          <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-warning">
+            <RefreshCw className="h-7 w-7 text-charcoal" strokeWidth={2.5} />
+          </span>
+          <h1 className="mt-4 text-2xl font-bold text-foreground">You're already registered</h1>
+          <p className="mt-2 text-sm leading-relaxed text-coolgrey">{renewal.message}</p>
+
+          <dl className="mt-4 space-y-2 rounded-lg border border-warning/40 bg-surface p-4 text-left text-sm">
+            <div className="flex justify-between gap-3">
+              <dt className="text-coolgrey">Plan</dt>
+              <dd className="font-medium text-foreground">{renewal.planName ?? 'Membership'}</dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-coolgrey">Valid till</dt>
+              <dd className="font-medium text-foreground">{renewal.expiryDate ?? '—'}</dd>
+            </div>
+            <div className="flex justify-between gap-3">
+              <dt className="text-coolgrey">Renewal amount</dt>
+              <dd className="font-display font-bold text-electric">
+                {renewal.amountDue != null
+                  ? `₹${Number(renewal.amountDue).toLocaleString('en-IN')}`
+                  : '—'}
+              </dd>
+            </div>
+          </dl>
+        </div>
+        <Link
+          to="/login"
+          className="mt-6 flex h-12 items-center justify-center rounded-md border border-edge text-sm font-medium text-foreground transition-colors hover:border-electric hover:text-electric"
+        >
+          Gym owner? Sign in
+        </Link>
+      </Shell>
+    );
+  }
 
   // ── Result state ─────────────────────────────────────────────────────────
   if (result) {
@@ -212,6 +304,18 @@ export const RegisterPage: React.FC = () => {
           <p className="mt-2 text-sm leading-relaxed text-coolgrey">{detail}</p>
           <p className="mt-4 text-xs uppercase tracking-wider text-coolgrey">Reference</p>
           <p className="mt-1 break-all font-mono text-sm text-electric">{result.reference}</p>
+          {/* How the welcome message stands: SENT went out, QUEUED means no
+              provider is configured yet and the gym sends it by hand. */}
+          {result.whatsappStatus && (
+            <p className="mt-3 text-xs text-coolgrey">
+              WhatsApp details:{' '}
+              {result.whatsappStatus === 'QUEUED'
+                ? 'queued — the gym sends these shortly'
+                : result.whatsappStatus === 'SENT'
+                  ? 'sent'
+                  : 'the gym will message you'}
+            </p>
+          )}
         </div>
         <Link
           to="/login"

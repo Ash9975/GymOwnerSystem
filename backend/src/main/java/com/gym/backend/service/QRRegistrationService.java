@@ -1,6 +1,7 @@
 package com.gym.backend.service;
 
 import com.gym.backend.dto.PublicRegistrationRequestDTO;
+import com.gym.backend.dto.PublicRegistrationResponseDTO;
 import com.gym.backend.dto.MembershipPlanDTO;
 import com.gym.backend.entity.Gym;
 import com.gym.backend.entity.Member;
@@ -18,6 +19,7 @@ import com.gym.backend.repository.MembershipRepository;
 import com.gym.backend.repository.MemberRepository;
 import com.gym.backend.repository.PaymentRepository;
 import com.gym.backend.repository.PublicRegistrationRequestRepository;
+import com.gym.backend.repository.WhatsAppMessageLogRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import com.google.zxing.BarcodeFormat;
@@ -51,6 +53,7 @@ public class QRRegistrationService {
     private final MembershipRepository membershipRepository;
     private final PaymentRepository paymentRepository;
     private final WhatsAppService whatsAppService;
+    private final WhatsAppMessageLogRepository messageLogRepository;
 
     /** Origin the printed QR points at — see getRegistrationUrl. */
     @org.springframework.beans.factory.annotation.Value("${app.public-base-url:http://localhost:5173}")
@@ -63,7 +66,12 @@ public class QRRegistrationService {
                 .toList();
     }
 
-    public PublicRegistrationRequest createRegistrationRequest(PublicRegistrationRequestDTO request, String ipAddress) {
+    public PublicRegistrationResponseDTO createRegistrationRequest(PublicRegistrationRequestDTO request, String ipAddress) {
+        // Reject before anything is written: a bad number would otherwise be
+        // stored, welcomed on WhatsApp and only fail later at the unique
+        // constraint or the send.
+        String phone = normalizePhone(request.getPhoneNumber());
+
         // Validate plan exists
         MembershipPlan plan = planRepository.findById(request.getSelectedPlanId())
                 .orElseThrow(() -> new ResourceNotFoundException("MembershipPlan", "id", request.getSelectedPlanId()));
@@ -77,25 +85,171 @@ public class QRRegistrationService {
             throw new BadRequestException("Selected plan does not belong to this gym");
         }
 
+        // Same phone + same gym = someone who already trains here. Prompt them
+        // to renew rather than writing a second member — the members table
+        // forbids that anyway, and the visitor would only see a 500.
+        if (gym != null) {
+            Member existing = findExistingMember(gym.getId(), phone);
+            if (existing != null) {
+                log.info("Duplicate QR scan for gym {} -> member {} already exists, prompting renewal",
+                        gym.getId(), existing.getId());
+                return renewalPrompt(existing, gym);
+            }
+        }
+
+        LocalDate today = LocalDate.now();
+        LocalDate expiry = today.plusMonths(plan.getDurationMonths());
+        BigDecimal amount = plan.getBasePrice() != null ? plan.getBasePrice() : BigDecimal.ZERO;
+
+        // The member exists from the moment the form is submitted — pending
+        // payment, but real: it shows on the dashboard, it can be chased for
+        // dues, and it is what the welcome WhatsApp is addressed to. Owner
+        // approval later records the money, it does not conjure the person.
+        Member member = memberRepository.save(Member.builder()
+                .fullName(request.getFullName().trim())
+                .phoneNumber(phone)
+                .email(request.getEmail())
+                .notes(request.getNotes())
+                .registrationSource(Member.RegistrationSource.QR_SCAN)
+                .gym(gym)
+                .plan(plan)
+                .membershipStartDate(today)
+                .membershipExpiryDate(expiry)
+                .membershipAmount(amount)
+                .paymentStatus(Member.PaymentStatus.PENDING_PAYMENT)
+                .isActive(true)
+                .build());
+
         // Generate unique QR token
         String qrToken = UUID.randomUUID().toString();
 
-        // Create registration request as pending
-        PublicRegistrationRequest registration = PublicRegistrationRequest.builder()
-                .fullName(request.getFullName())
-                .phoneNumber(request.getPhoneNumber())
-                .email(request.getEmail())
-                .selectedPlanId(request.getSelectedPlanId())
-                .qrCodeToken(qrToken)
-                .notes(request.getNotes())
-                .ipAddress(ipAddress)
-                .paymentMethod(request.getPaymentMethod() != null
-                        ? request.getPaymentMethod() : "CASH")
-                .gym(gym)
-                .status(PublicRegistrationRequest.RegistrationStatus.PENDING)
-                .build();
+        // Create registration request as pending, linked to the member it
+        // created so approval records the fee instead of creating a person.
+        PublicRegistrationRequest registration = registrationRepository.save(
+                PublicRegistrationRequest.builder()
+                        .fullName(request.getFullName())
+                        .phoneNumber(phone)
+                        .email(request.getEmail())
+                        .selectedPlanId(request.getSelectedPlanId())
+                        .qrCodeToken(qrToken)
+                        .notes(request.getNotes())
+                        .ipAddress(ipAddress)
+                        .paymentMethod(request.getPaymentMethod() != null
+                                ? request.getPaymentMethod() : "CASH")
+                        .gym(gym)
+                        .member(member)
+                        .status(PublicRegistrationRequest.RegistrationStatus.PENDING)
+                        .build());
 
-        return registrationRepository.save(registration);
+        // Best-effort: an unconfigured provider queues the message instead of
+        // failing, and a WhatsApp outage must never undo a registration.
+        WhatsAppMessageLog welcome = sendWelcomeQuietly(member);
+
+        log.info("Public registration {} -> member {} (gym {})",
+                registration.getId(), member.getId(), gym != null ? gym.getId() : null);
+
+        return PublicRegistrationResponseDTO.builder()
+                .status(PublicRegistrationResponseDTO.STATUS_REGISTERED)
+                .registrationId(registration.getId())
+                .memberId(member.getId())
+                .message(String.format(
+                        "Registered! Your %s membership at %s is valid till %s. "
+                                + "The details are on their way to your WhatsApp.",
+                        plan.getName(),
+                        gym != null && gym.getName() != null ? gym.getName() : "the gym",
+                        expiry))
+                .whatsappStatus(welcome != null ? welcome.getStatus().name() : "SKIPPED")
+                .whatsappLink(WhatsAppService.manualSendLink(welcome))
+                .expiryDate(expiry)
+                .planName(plan.getName())
+                .amountDue(com.gym.backend.util.Money.normalize(amount))
+                .build();
+    }
+
+    /**
+     * A scan from a number this gym already has on file.
+     *
+     * <p>No member row and no registration row are written: the response
+     * itself is the prompt, carrying the existing membership's expiry and
+     * outstanding amount so the form can offer the renewal instead of
+     * silently swallowing the scan.
+     */
+    private PublicRegistrationResponseDTO renewalPrompt(Member existing, Gym gym) {
+        LocalDate expiry = existing.getMembershipExpiryDate();
+        boolean stillValid = expiry != null && !expiry.isBefore(LocalDate.now());
+        String planName = existing.getPlan() != null ? existing.getPlan().getName() : "Membership";
+        BigDecimal amountDue = existing.getMembershipAmount() != null
+                ? existing.getMembershipAmount()
+                : (existing.getPlan() != null && existing.getPlan().getBasePrice() != null
+                        ? existing.getPlan().getBasePrice()
+                        : BigDecimal.ZERO);
+        String gymName = gym != null && gym.getName() != null ? gym.getName() : "this gym";
+
+        String message = stillValid
+                ? String.format(
+                        "%s, this number is already registered at %s. Your %s membership "
+                                + "is valid till %s — nothing to pay right now. Renew before "
+                                + "that date to keep training.",
+                        existing.getFullName(), gymName, planName, expiry)
+                : String.format(
+                        "%s, this number was registered at %s but the membership expired on %s. "
+                                + "Renew for ₹%s to continue — pay at the gym or reply to our WhatsApp.",
+                        existing.getFullName(), gymName, expiry,
+                        com.gym.backend.util.Money.display(amountDue));
+
+        return PublicRegistrationResponseDTO.builder()
+                .status(PublicRegistrationResponseDTO.STATUS_RENEWAL_REQUIRED)
+                .registrationId(null)
+                .memberId(existing.getId())
+                .message(message)
+                .whatsappStatus(null)
+                .whatsappLink(null)
+                .expiryDate(expiry)
+                .planName(planName)
+                .amountDue(com.gym.backend.util.Money.normalize(amountDue))
+                .build();
+    }
+
+    /**
+     * Send the welcome, never letting it undo the registration.
+     *
+     * @return the log row (SENT or QUEUED), or null when the send itself
+     *         blew up — the caller reports that as SKIPPED rather than
+     *         failing the form the visitor is staring at.
+     */
+    private WhatsAppMessageLog sendWelcomeQuietly(Member member) {
+        try {
+            return whatsAppService.sendWelcomeMessage(member);
+        } catch (Exception e) {
+            log.warn("Welcome message failed for member {}: {}", member.getId(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Validate and normalise to E.164, turning a visitor's typo into the
+     * standard 400 the rest of the API returns.
+     */
+    private static String normalizePhone(String raw) {
+        try {
+            return com.gym.backend.util.PhoneNumberUtil.toE164(raw);
+        } catch (IllegalArgumentException e) {
+            throw new BadRequestException(e.getMessage());
+        }
+    }
+
+    /**
+     * The member this phone already maps to in this gym, in whatever format
+     * the row was originally written — E.164 today, bare digits for anything
+     * registered before the form started normalising.
+     */
+    private Member findExistingMember(UUID gymId, String phone) {
+        return memberRepository
+                .findByGymIdAndPhoneNumberIn(gymId,
+                        com.gym.backend.util.PhoneNumberUtil.lookupVariants(phone))
+                .stream()
+                .findFirst()
+                .orElse(null);
     }
 
     /**
@@ -211,15 +365,23 @@ public class QRRegistrationService {
         BigDecimal amount = plan.getBasePrice() != null ? plan.getBasePrice() : BigDecimal.ZERO;
 
         // Someone who already trains here re-joins rather than duplicating —
-        // the unique (phone, gym) constraint would reject a second row.
+        // the unique (phone, gym) constraint would reject a second row. The
+        // variant lookup covers a registration written before the form started
+        // storing E.164, where the stored string won't equal the member's.
         Member member = memberRepository
                 .findByPhoneNumberAndGymId(registration.getPhoneNumber(), gymId)
+                .or(() -> memberRepository
+                        .findByGymIdAndPhoneNumberIn(gymId,
+                                com.gym.backend.util.PhoneNumberUtil.lookupVariants(
+                                        registration.getPhoneNumber()))
+                        .stream()
+                        .findFirst())
                 .orElse(null);
 
         if (member == null) {
             member = Member.builder()
                     .fullName(registration.getFullName())
-                    .phoneNumber(registration.getPhoneNumber())
+                    .phoneNumber(normalizeLenient(registration.getPhoneNumber()))
                     .email(registration.getEmail())
                     .notes(registration.getNotes())
                     .registrationSource(Member.RegistrationSource.QR_SCAN)
@@ -331,16 +493,25 @@ public class QRRegistrationService {
      * The "you're in" message — best-effort, never allowed to fail the
      * approval that triggered it. Nobody should have to re-approve because
      * WhatsApp was down.
+     *
+     * <p>A member created at scan time was already welcomed, so approval
+     * reports that first message instead of sending a second one — two
+     * welcomes for one join reads like the system lost track of them.
      */
     private Map<String, Object> welcomeMessage(Member member) {
-        WhatsAppMessageLog logEntry = null;
+        WhatsAppMessageLog logEntry = previouslyWelcomed(member);
         String status;
-        try {
-            logEntry = whatsAppService.sendWelcomeMessage(member);
-            status = logEntry != null ? logEntry.getStatus().name() : "SKIPPED";
-        } catch (Exception e) {
-            log.warn("Welcome message failed for member {}: {}", member.getId(), e.getMessage());
-            status = "FAILED";
+
+        if (logEntry != null) {
+            status = logEntry.getStatus().name();
+        } else {
+            try {
+                logEntry = whatsAppService.sendWelcomeMessage(member);
+                status = logEntry != null ? logEntry.getStatus().name() : "SKIPPED";
+            } catch (Exception e) {
+                log.warn("Welcome message failed for member {}: {}", member.getId(), e.getMessage());
+                status = "FAILED";
+            }
         }
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -354,6 +525,31 @@ public class QRRegistrationService {
                 + member.getMembershipExpiryDate()
                 + (status.equals("SENT") ? ". Welcome message sent." : "."));
         return out;
+    }
+
+    /**
+     * The welcome this member already received, if any — the one sent the
+     * moment they submitted the QR form. Only a successful or queued send
+     * counts: a FAILED row means nobody was ever told, so approval retries.
+     */
+    private WhatsAppMessageLog previouslyWelcomed(Member member) {
+        return messageLogRepository.findByMemberId(member.getId()).stream()
+                .filter(entry -> entry.getMessageType() == WhatsAppMessageLog.MessageType.WELCOME
+                        && entry.getStatus() != WhatsAppMessageLog.MessageStatus.FAILED)
+                .findFirst()
+                .orElse(null);
+    }
+
+    /**
+     * E.164 when the stored number parses, verbatim when it does not — an
+     * odd legacy row must not make approval throw.
+     */
+    private static String normalizeLenient(String raw) {
+        try {
+            return com.gym.backend.util.PhoneNumberUtil.toE164(raw);
+        } catch (IllegalArgumentException e) {
+            return raw;
+        }
     }
 
     /**

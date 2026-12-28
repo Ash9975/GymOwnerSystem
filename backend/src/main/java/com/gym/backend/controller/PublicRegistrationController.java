@@ -1,11 +1,11 @@
 package com.gym.backend.controller;
 
 import com.gym.backend.dto.PublicRegistrationRequestDTO;
+import com.gym.backend.dto.PublicRegistrationResponseDTO;
 import com.gym.backend.dto.MembershipPlanDTO;
 import com.gym.backend.dto.RazorpayOrderRequestDTO;
 import com.gym.backend.dto.RazorpayOrderResponseDTO;
 import com.gym.backend.dto.RazorpayVerifyRequestDTO;
-import com.gym.backend.entity.PublicRegistrationRequest;
 import com.gym.backend.service.QRRegistrationService;
 import com.gym.backend.service.RazorpayJoinService;
 import jakarta.validation.Valid;
@@ -54,29 +54,32 @@ public class PublicRegistrationController {
     /**
      * Submit a join request from the QR landing page.
      *
-     * Returns 201 with the registration id so the member sees a reference, and
-     * never leaks whether the phone number already exists -- that would let
-     * anyone enumerate a gym's members.
+     * <p>Two outcomes, and the status code says which: 201 when a member was
+     * created (with {@code whatsappStatus} reporting whether the welcome went
+     * out, was queued for a manual tap, or failed), 200 with
+     * {@code RENEWAL_REQUIRED} when this phone already belongs to a member of
+     * this gym — a prompt to renew, never a duplicate member.
+     *
+     * <p>Never leaks whether the phone number exists beyond that prompt —
+     * that would let anyone enumerate a gym's members.
      */
     @PostMapping("/register")
-    public ResponseEntity<Map<String, String>> register(
+    public ResponseEntity<PublicRegistrationResponseDTO> register(
             @Valid @RequestBody PublicRegistrationRequestDTO request,
             @RequestHeader(value = "X-Forwarded-For", required = false) String ipAddress) {
 
-        PublicRegistrationRequest registration = qrRegistrationService.createRegistrationRequest(
+        PublicRegistrationResponseDTO result = qrRegistrationService.createRegistrationRequest(
                 request,
                 ipAddress != null ? ipAddress.split(",")[0].trim() : "unknown"
         );
 
-        log.info("Public registration {} received for gym {}", registration.getId(), request.getGymId());
+        log.info("Public registration {} for gym {} -> {}",
+                result.getRegistrationId(), request.getGymId(), result.getStatus());
 
-        return ResponseEntity
-                .status(201)
-                .body(Map.of(
-                        "registrationId", registration.getId().toString(),
-                        "status", registration.getStatus().name(),
-                        "message", "Your join request has been received. The gym will confirm shortly."
-                ));
+        int statusCode = PublicRegistrationResponseDTO.STATUS_REGISTERED.equals(result.getStatus())
+                ? 201
+                : 200;
+        return ResponseEntity.status(statusCode).body(result);
     }
 
     /**

@@ -32,11 +32,18 @@ import java.util.UUID;
 public class WhatsAppService {
 
     /**
-     * Prefix the deep-link driver's pending row carries, with the wa.me URL
+     * Prefix the deep-link driver's queued row carries, with the wa.me URL
      * after it. Callers that need to hand the owner a tappable link read it
      * back with {@link #manualSendLink}.
      */
     public static final String MANUAL_SEND_PREFIX = "Awaiting manual send: ";
+
+    /**
+     * What goes in {@code message_id} for a deep-link send: the real payload
+     * (a wa.me URL) is far too long for that column and lives in
+     * {@link #MANUAL_SEND_PREFIX} instead.
+     */
+    public static final String MANUAL_MESSAGE_ID = "wa-link";
 
     @Value("${app.owner.whatsapp-number:}")
     private String ownerWhatsAppNumber;
@@ -52,10 +59,33 @@ public class WhatsAppService {
         String start = member.getMembershipStartDate() != null
                 ? member.getMembershipStartDate().toString() : LocalDate.now().toString();
 
+        String gymName = member.getGym() != null && member.getGym().getName() != null
+                ? member.getGym().getName() : "the gym";
+        String planName = member.getPlan() != null ? member.getPlan().getName() : "Membership";
+
+        // The fee is quoted whether or not it has been paid: on a fresh QR
+        // join this is exactly the amount the visitor still owes, and falling
+        // back to the plan price means a member row with no amount of its own
+        // never prints ₹0.
+        BigDecimal amountDue = member.getMembershipAmount() != null
+                ? member.getMembershipAmount()
+                : (member.getPlan() != null && member.getPlan().getBasePrice() != null
+                        ? member.getPlan().getBasePrice()
+                        : BigDecimal.ZERO);
+
         String message = String.format(
-                "Hello %s!\n\nWelcome to the gym. Your membership is now active.\n\nPlan: %s\nStart: %s\nExpiry: %s\n\nSee you on the floor!",
+                "Hello %s!\n\n"
+                        + "Welcome to %s — your membership is now active.\n\n"
+                        + "Plan: %s\n"
+                        + "Amount due: ₹%s\n"
+                        + "Start: %s\n"
+                        + "Valid till: %s\n\n"
+                        + "Pay at the gym or reply here if you have any questions.\n\n"
+                        + "See you on the floor!",
                 member.getFullName(),
-                member.getPlan() != null ? member.getPlan().getName() : "Membership",
+                gymName,
+                planName,
+                com.gym.backend.util.Money.display(amountDue),
                 start,
                 expiry
         );
@@ -198,18 +228,29 @@ public class WhatsAppService {
             String providerMessageId = provider.send(phoneNumber, message);
 
             // The deep-link driver doesn't actually send — it returns a URL for
-            // the owner to tap. Recording it as SENT would be a lie in the log.
+            // the owner to tap. Recording it as SENT would be a lie in the log,
+            // and recording it as FAILED would claim the gym's WhatsApp is
+            // broken when in fact nothing was ever attempted. QUEUED is the
+            // honest state: no provider is configured, the message is written
+            // down and waiting.
             boolean manualTap = provider.id().equals(
                     com.gym.backend.integration.whatsapp.provider.WaLinkProvider.ID);
 
             WhatsAppMessageLog.WhatsAppMessageLogBuilder builder = WhatsAppMessageLog.builder()
                     .member(member)
-                    .messageId(providerMessageId)
+                    // The deep-link driver's "id" IS the whole wa.me URL, and
+                    // message_id is varchar(255): URL-encoded, a welcome with
+                    // a gym name, plan and amount blows past it and the insert
+                    // takes the entire registration down with it. The URL
+                    // stays in full in error_message — that is what
+                    // manualSendLink reads — so message_id only needs a short,
+                    // stable marker here.
+                    .messageId(manualTap ? MANUAL_MESSAGE_ID : providerMessageId)
                     .recipientPhone(phoneNumber)
                     .messageType(messageType)
                     .content(message)
                     .status(manualTap
-                            ? WhatsAppMessageLog.MessageStatus.PENDING
+                            ? WhatsAppMessageLog.MessageStatus.QUEUED
                             : WhatsAppMessageLog.MessageStatus.SENT)
                     .sentTime(manualTap ? null : LocalDateTime.now())
                     .metadata(marker != null

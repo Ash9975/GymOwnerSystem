@@ -10,6 +10,7 @@ import org.springframework.stereotype.Repository;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -18,6 +19,19 @@ import java.util.UUID;
 public interface MemberRepository extends JpaRepository<Member, UUID> {
 
     Optional<Member> findByPhoneNumberAndGymId(String phoneNumber, UUID gymId);
+
+    /**
+     * Duplicate detection across phone-number formats.
+     *
+     * <p>New registrations store E.164 ({@code +919876543210}); rows written
+     * before that hold bare {@code 9876543210}. Matching on the exact string
+     * only would let a re-scanning member create a second row for the same
+     * person, so callers pass every spelling via
+     * {@link com.gym.backend.util.PhoneNumberUtil#lookupVariants}.
+     */
+    @Query("SELECT m FROM Member m WHERE m.gym.id = :gymId AND m.phoneNumber IN :phones")
+    List<Member> findByGymIdAndPhoneNumberIn(@Param("gymId") UUID gymId,
+                                             @Param("phones") Collection<String> phones);
 
     List<Member> findByGymIdAndIsActiveTrue(UUID gymId);
 

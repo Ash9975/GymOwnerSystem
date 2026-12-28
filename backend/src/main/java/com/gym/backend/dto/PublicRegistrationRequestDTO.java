@@ -14,8 +14,16 @@ public class PublicRegistrationRequestDTO {
     @NotBlank(message = "Full name is required")
     private String fullName;
 
+    /**
+     * Shape only: digits with an optional country code and separators. The
+     * real check — "is this an Indian mobile?" — lives in PhoneNumberUtil and
+     * runs in the service, because a regex cannot tell a landline from a
+     * mobile and the visitor deserves a message that says which one they
+     * typed.
+     */
     @NotBlank(message = "Phone number is required")
-    @Pattern(regexp = "^[0-9]{10,15}$", message = "Phone number must be 10-15 digits")
+    @Pattern(regexp = "^\\+?[0-9][0-9 +\\-()]{8,19}$",
+            message = "Phone number must be 9-20 digits, optionally starting with +91")
     private String phoneNumber;
 
     @Email
