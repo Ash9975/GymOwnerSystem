@@ -12,7 +12,7 @@ const navigation = [
   { name: 'Dashboard', href: '/', icon: LayoutDashboard },
   { name: 'Members', href: '/members', icon: Users },
   { name: 'Payments', href: '/payments', icon: CreditCard },
-  { name: 'Scan', href: '/scan', icon: QrCode },
+  { name: 'My Gym QR', href: '/scan', icon: QrCode },
   { name: 'More', href: '/more', icon: MoreHorizontal },
 ];
 

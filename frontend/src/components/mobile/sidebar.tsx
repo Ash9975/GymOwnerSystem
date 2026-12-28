@@ -16,7 +16,7 @@ const navigation = [
   { name: 'Members', href: '/members', icon: Users },
   { name: 'Payments', href: '/payments', icon: CreditCard },
   { name: 'Plans', href: '/plans', icon: BarChart3 },
-  { name: 'Scan QR', href: '/scan', icon: QrCode },
+  { name: 'My Gym QR', href: '/scan', icon: QrCode },
   { name: 'Settings', href: '/settings', icon: Settings },
 ];
 

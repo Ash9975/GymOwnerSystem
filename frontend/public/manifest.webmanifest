@@ -32,8 +32,8 @@
   ],
   "shortcuts": [
     {
-      "name": "Scan QR",
-      "short_name": "Scan",
+      "name": "My Gym QR",
+      "short_name": "My QR",
       "url": "/scan",
       "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
     }

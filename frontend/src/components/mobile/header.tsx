@@ -1,6 +1,7 @@
 import React from 'react';
 import { useAuth } from '@/hooks/useAuth';
 import { ThemeToggle } from '@/components/theme-toggle';
+import { gymDisplayName } from '@/lib/gymName';
 
 /**
  * App header. Carries the safe-area top inset so nothing sits under the
@@ -16,7 +17,7 @@ export const MobileHeader: React.FC = () => {
       style={{ paddingTop: 'env(safe-area-inset-top)' }}
     >
       <h2 className="min-w-0 flex-1 truncate text-lg font-semibold text-foreground">
-        {user?.name ? `${user.name}'s Gym` : 'IronPulse'}
+        {gymDisplayName(user?.name)}
       </h2>
 
       <ThemeToggle />

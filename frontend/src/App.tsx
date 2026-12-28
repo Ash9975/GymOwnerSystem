@@ -17,10 +17,8 @@ import { RegisterPage } from '@pages/register';
 // Renewal page behind the link in an expiry reminder — also public, also
 // reached with no account, only the token in the member's WhatsApp.
 import { PayPage } from '@pages/pay';
-
-// The scanner pulls in jsQR (~150kB of decode logic) that nobody else needs,
-// so it loads on demand rather than sitting in the first paint.
-const ScanPage = React.lazy(() => import('@pages/scan'));
+// Owner screen that prints the code the register page above is reached with.
+import { ScanPage } from '@pages/scan';
 
 // Components
 import { MobileSidebar } from '@/components/mobile/sidebar';
@@ -66,20 +64,9 @@ const OwnerShell: React.FC = () => (
           <Route path="/plans" element={<PlansPage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/more" element={<MorePage />} />
-          <Route
-            path="/scan"
-            element={
-              <React.Suspense
-                fallback={
-                  <div className="flex items-center gap-2 text-coolgrey">
-                    <LoadingSpinner /> Loading QR…
-                  </div>
-                }
-              >
-                <ScanPage />
-              </React.Suspense>
-            }
-          />
+          {/* Path kept as /scan so existing links, bookmarks and the PWA
+              shortcut keep working; the page itself is "My Gym QR". */}
+          <Route path="/scan" element={<ScanPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
