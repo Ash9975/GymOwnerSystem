@@ -223,7 +223,41 @@ Behaviour of `payment.captured`:
 
 ### POST /api/webhook/whatsapp
 
-Meta WhatsApp webhook.
+Meta WhatsApp inbound webhook — the owner's command desk.
+
+Verification is two-layered and both layers fail closed:
+
+1. **Transport** — `X-Hub-Signature-256` (or `X-Hub-Signature`) must be the
+   HMAC-SHA256 of the raw body under the Meta app secret
+   (`WHATSAPP_APP_SECRET`). No secret configured → every delivery refused
+   with `403`.
+2. **Sender** — the message's `from` must match an owner's phone number
+   (country-code-insensitive) or `OWNER_WHATSAPP_NUMBER`. Anyone else gets
+   silence: no reply, no log entry, nothing.
+
+| Response | Meaning |
+|---|---|
+| `200 EVENT_RECEIVED` | Verified and dispatched (including "ignored: not an owner") |
+| `400` | Malformed payload, or GET challenge with a wrong verify token |
+| `403` | Missing/invalid signature, or no app secret configured |
+| `500` | Processing failed — Meta will retry |
+
+The GET on the same path is Meta's subscription challenge: it echoes
+`hub.challenge` only when `hub.mode=subscribe` and `hub.verify_token`
+match `WHATSAPP_VERIFY_TOKEN`.
+
+Owner commands (each answer is logged as `OWNER_COMMAND_RESPONSE`):
+
+| Command | Reply |
+|---|---|
+| `report` | Collected today, collected this month, active members, expiring this week, pending fees |
+| `due today` | Members whose membership expires today or already has (capped at 15) |
+| `paid <member name>` | Unique match → cash payment recorded via the same renewal service the dashboard uses (payment row, `OWNER_RENEWAL` audit, membership extended, member confirmation sent) → reply with new expiry. Several matches → numbered options, resend with the full name. No match → spelling hint |
+| `help` | Command list |
+| anything else (incl. `yes`, non-text) | "I didn't understand that" + command list |
+
+A failed command replies with an error sentence and records nothing — the
+webhook itself still returns `200` so Meta does not redeliver.
 
 ---
 

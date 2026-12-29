@@ -65,6 +65,12 @@ public class WhatsAppWebhookRequest {
         private String waId;
     }
 
+    /**
+     * One inbound message. Meta puts {@code type} and its payload ({@code text},
+     * {@code image}, …) flat on this object — there is no nested "message"
+     * wrapper — so anything reading the old nested shape found null and the
+     * webhook silently acknowledged without processing.
+     */
     @Data
     public static class Message {
         @JsonProperty("id")
@@ -76,15 +82,6 @@ public class WhatsAppWebhookRequest {
         @JsonProperty("timestamp")
         private String timestamp;
 
-        @JsonProperty("message")
-        private Content message;
-
-        @JsonProperty("statuses")
-        private List<Status> statuses;
-    }
-
-    @Data
-    public static class Content {
         @JsonProperty("type")
         private String type;
 
@@ -93,6 +90,9 @@ public class WhatsAppWebhookRequest {
 
         @JsonProperty("template")
         private TemplateContent template;
+
+        @JsonProperty("statuses")
+        private List<Status> statuses;
     }
 
     @Data

@@ -1,219 +1,167 @@
 package com.gym.backend.controller;
 
-import com.gym.backend.entity.Member;
-import com.gym.backend.entity.Payment;
-import com.gym.backend.entity.WhatsAppAuthorizedNumber;
-import com.gym.backend.integration.whatsapp.WhatsAppService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.gym.backend.integration.whatsapp.model.WhatsAppWebhookRequest;
-import com.gym.backend.repository.MemberRepository;
-import com.gym.backend.repository.PaymentRepository;
-import com.gym.backend.repository.WhatsAppAuthorizedNumberRepository;
+import com.gym.backend.service.WhatsAppCommandService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.math.BigDecimal;
-import java.time.LocalDate;
-import java.util.List;
-import java.util.UUID;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Locale;
 
+/**
+ * Meta's inbound webhook: the verification challenge, then every message
+ * the owner sends the gym's WhatsApp number.
+ *
+ * <p>The POST handler never looks at a parsed object before proving who
+ * sent it — the signature covers the raw bytes, so verification runs on
+ * the body exactly as it arrived, and it fails closed: no app secret
+ * configured means no webhook accepted, the same rule the Razorpay
+ * webhook follows. A forged "paid rahul" must not be able to extend a
+ * membership.
+ */
 @RestController
 @RequestMapping("/api/webhook/whatsapp")
 @RequiredArgsConstructor
 @Slf4j
 public class WhatsAppWebhookController {
 
-    private final WhatsAppService whatsAppService;
-    private final MemberRepository memberRepository;
-    private final PaymentRepository paymentRepository;
-    private final WhatsAppAuthorizedNumberRepository authorizedNumberRepository;
+    private final WhatsAppCommandService commandService;
+    private final ObjectMapper objectMapper;
+
+    /** Token Meta echoes back on the GET challenge — set it, don't ship a default. */
+    @Value("${app.whatsapp.verify-token:}")
+    private String verifyToken;
+
+    /** Meta app secret; inbound X-Hub-Signature-256 is HMAC-SHA256 of the body with it. */
+    @Value("${app.whatsapp.app-secret:}")
+    private String appSecret;
 
     @GetMapping
     public ResponseEntity<String> verifyWebhook(
             @RequestParam("hub.mode") String mode,
-            @RequestParam("hub.verify_token") String verifyToken,
+            @RequestParam("hub.verify_token") String token,
             @RequestParam("hub.challenge") String challenge) {
 
-        // In production, verify against a configured verify token
-        if ("subscribe".equals(mode) && "your_verify_token".equals(verifyToken)) {
+        if ("subscribe".equals(mode)
+                && verifyToken != null && !verifyToken.isBlank()
+                && constantTimeEquals(verifyToken, token)) {
             return ResponseEntity.ok(challenge);
         }
-
+        log.warn("WhatsApp webhook verification rejected (mode={}, token set={})",
+                mode, verifyToken != null && !verifyToken.isBlank());
         return ResponseEntity.badRequest().body("Verification failed");
     }
 
     @PostMapping
-    public ResponseEntity<String> handleWebhook(@RequestBody WhatsAppWebhookRequest webhookRequest,
-                                                 @RequestHeader("X-Hub-Signature") String signature) {
+    public ResponseEntity<String> handleWebhook(
+            @RequestBody String rawBody,
+            @RequestHeader(value = "X-Hub-Signature-256", required = false) String signature256,
+            @RequestHeader(value = "X-Hub-Signature", required = false) String signature) {
+
+        String provided = signature256 != null && !signature256.isBlank()
+                ? signature256 : signature;
+        if (!verifySignature(rawBody, provided)) {
+            return ResponseEntity.status(403).body("Invalid signature");
+        }
+
+        WhatsAppWebhookRequest request;
         try {
-            // Verify webhook signature (simplified)
-            if (!verifyWhatsAppSignature(webhookRequest, signature)) {
-                return ResponseEntity.status(403).body("Invalid signature");
-            }
+            request = objectMapper.readValue(rawBody, WhatsAppWebhookRequest.class);
+        } catch (Exception e) {
+            log.warn("Malformed WhatsApp webhook payload: {}", e.getMessage());
+            return ResponseEntity.badRequest().body("Malformed payload");
+        }
 
-            // Process incoming messages
-            if (webhookRequest.getEntry() != null && !webhookRequest.getEntry().isEmpty()) {
-                for (WhatsAppWebhookRequest.Entry entry : webhookRequest.getEntry()) {
-                    processEntry(entry);
-                }
-            }
-
+        try {
+            dispatch(request);
             return ResponseEntity.ok("EVENT_RECEIVED");
         } catch (Exception e) {
-            log.error("Error processing WhatsApp webhook: {}", e.getMessage(), e);
+            // Nothing was acknowledged — Meta retries, which is what we want
+            // for a transient failure (DB hiccup), and the log has the trace.
+            log.error("Error processing WhatsApp webhook", e);
             return ResponseEntity.status(500).body("Error processing webhook");
         }
     }
 
-    private void processEntry(WhatsAppWebhookRequest.Entry entry) {
-        if (entry.getChanges() != null) {
+    private void dispatch(WhatsAppWebhookRequest request) {
+        if (request.getEntry() == null) {
+            return;
+        }
+        for (WhatsAppWebhookRequest.Entry entry : request.getEntry()) {
+            if (entry.getChanges() == null) {
+                continue;
+            }
             for (WhatsAppWebhookRequest.Change change : entry.getChanges()) {
                 WhatsAppWebhookRequest.Value value = change.getValue();
-                if (value != null && value.getMessages() != null) {
-                    for (WhatsAppWebhookRequest.Message message : value.getMessages()) {
-                        processMessage(message, value.getMetadata().getPhoneNumberId());
-                    }
+                if (value == null || value.getMessages() == null) {
+                    continue; // delivery-status callbacks carry no message
+                }
+                for (WhatsAppWebhookRequest.Message message : value.getMessages()) {
+                    String from = message.getFrom();
+                    String type = message.getType();
+                    String text = "text".equals(type) && message.getText() != null
+                            ? message.getText().getBody()
+                            : null;
+                    // Non-text from the owner (image, voice) falls through to
+                    // the help reply; the unauthorized check lives inside.
+                    commandService.handle(from, text);
                 }
             }
         }
     }
 
-    private void processMessage(WhatsAppWebhookRequest.Message message, String phoneNumberId) {
-        String from = message.getFrom();
-
-        // Check if this is an authorized owner number
-        if (!whatsAppService.isOwnerWhatsAppNumber(from)) {
-            log.warn("Unauthorized WhatsApp number: {}", from);
-            return;
+    /**
+     * HMAC-SHA256 of the raw body, hex, compared constant-time.
+     * Fails closed: no secret configured refuses every delivery.
+     */
+    private boolean verifySignature(String rawBody, String provided) {
+        if (appSecret == null || appSecret.isBlank()) {
+            log.error("Refusing WhatsApp webhook: no app secret configured. "
+                    + "Set WHATSAPP_APP_SECRET (app.whatsapp.app-secret).");
+            return false;
         }
-
-        String messageBody = message.getMessage().getText().getBody().trim().toLowerCase();
-
-        switch (messageBody) {
-            case "report":
-                sendFinancialReport(from);
-                break;
-            case "pending":
-                sendPendingPayments(from);
-                break;
-            case "members":
-                sendMemberCount(from);
-                break;
-            case "help":
-                sendHelpMessage(from);
-                break;
-            default:
-                if (messageBody.startsWith("paid")) {
-                    handlePaidCommand(from, messageBody);
-                }
-                break;
+        if (provided == null || provided.isBlank()) {
+            return false;
         }
+        String expected = hmacSha256Hex(appSecret,
+                rawBody != null ? rawBody : "");
+        String given = provided.startsWith("sha256=")
+                ? provided.substring("sha256=".length())
+                : provided;
+        return constantTimeEquals(expected, given.toLowerCase(Locale.ROOT));
     }
 
-    private void sendFinancialReport(String from) {
-        // In production, fetch real stats from dashboard service
-        String report = String.format(
-                "📊 *Financial Report*\n\n" +
-                "Total Revenue: ₹1,25,000\n" +
-                "Pending Payments: ₹12,500\n" +
-                "Active Members: 127\n" +
-                "New Members This Month: 12\n\n" +
-                "Thank you!"
-        );
-
-        whatsAppService.sendMessage(from, report, com.gym.backend.entity.WhatsAppMessageLog.MessageType.OWNER_COMMAND_RESPONSE);
-    }
-
-    private void sendPendingPayments(String from) {
-        List<Member> pendingMembers = memberRepository.findPendingPayments(UUID.randomUUID());
-        StringBuilder report = new StringBuilder("💰 *Members with Pending Fees*\n\n");
-
-        for (Member member : pendingMembers) {
-            report.append(String.format("- %s: ₹%s\n", member.getFullName(), member.getMembershipAmount()));
-        }
-
-        report.append("\nThank you!");
-        whatsAppService.sendMessage(from, report.toString(), com.gym.backend.entity.WhatsAppMessageLog.MessageType.OWNER_COMMAND_RESPONSE);
-    }
-
-    private void sendMemberCount(String from) {
-        // In production, fetch from dashboard service
-        String message = String.format(
-                "👥 *Member Summary*\n\n" +
-                "Total Active Members: 127\n" +
-                "Pending Members: 23\n" +
-                "Expired Members: 8\n\n" +
-                "Thank you!"
-        );
-        whatsAppService.sendMessage(from, message, com.gym.backend.entity.WhatsAppMessageLog.MessageType.OWNER_COMMAND_RESPONSE);
-    }
-
-    private void sendHelpMessage(String from) {
-        String help = String.format(
-                "🤖 *Available Commands*\n\n" +
-                "1. `paid <name>` - Record payment for a member\n" +
-                "2. `report` - Get financial report\n" +
-                "3. `pending` - Get members with pending fees\n" +
-                "4. `members` - Get active member count\n" +
-                "5. `help` - View this help message\n\n" +
-                "Thank you!"
-        );
-        whatsAppService.sendMessage(from, help, com.gym.backend.entity.WhatsAppMessageLog.MessageType.OWNER_COMMAND_RESPONSE);
-    }
-
-    private void handlePaidCommand(String from, String messageBody) {
-        String[] parts = messageBody.split(" ");
-        if (parts.length < 2) {
-            whatsAppService.sendMessage(from, "Usage: `paid <member name>`\nExample: `paid rahul`",
-                    com.gym.backend.entity.WhatsAppMessageLog.MessageType.OWNER_COMMAND_RESPONSE);
-            return;
-        }
-
-        String memberName = String.join(" ", java.util.Arrays.copyOfRange(parts, 1, parts.length));
-
-        // Find members matching the name
-        List<Member> matchingMembers = memberRepository.searchMembers(UUID.randomUUID(), memberName, null)
-                .stream()
-                .filter(Member::getIsActive)
-                .filter(m -> m.getFullName().toLowerCase().contains(memberName.toLowerCase()))
-                .limit(3)
-                .toList();
-
-        if (matchingMembers.isEmpty()) {
-            whatsAppService.sendMessage(from, "No members found with name: " + memberName,
-                    com.gym.backend.entity.WhatsAppMessageLog.MessageType.OWNER_COMMAND_RESPONSE);
-            return;
-        }
-
-        if (matchingMembers.size() == 1) {
-            // Single match - request confirmation
-            Member member = matchingMembers.get(0);
-            String confirmation = String.format(
-                    "Confirm payment for %s?\n" +
-                    "Current status: ₹%s pending\n" +
-                    "Reply with `yes` to confirm or `cancel` to cancel.",
-                    member.getFullName(),
-                    member.getMembershipAmount()
-            );
-            whatsAppService.sendMessage(from, confirmation,
-                    com.gym.backend.entity.WhatsAppMessageLog.MessageType.OWNER_COMMAND_RESPONSE);
-        } else {
-            // Multiple matches - show options
-            StringBuilder options = new StringBuilder();
-            for (int i = 0; i < matchingMembers.size(); i++) {
-                Member m = matchingMembers.get(i);
-                options.append(String.format("%d. %s (₹%s)\n", i + 1, m.getFullName(), m.getMembershipAmount()));
+    private static String hmacSha256Hex(String secret, String body) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] digest = mac.doFinal(body.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(Character.forDigit((b >> 4) & 0xF, 16));
+                hex.append(Character.forDigit(b & 0xF, 16));
             }
-            options.append("\nReply with: `paid <number> <amount>`");
-            whatsAppService.sendMessage(from, options.toString(),
-                    com.gym.backend.entity.WhatsAppMessageLog.MessageType.OWNER_COMMAND_RESPONSE);
+            return hex.toString();
+        } catch (Exception e) {
+            // JCE always has HmacSHA256 — reaching here means something is
+            // profoundly wrong with the JVM, and failing closed is correct.
+            throw new IllegalStateException("Could not compute HMAC", e);
         }
     }
 
-    private boolean verifyWhatsAppSignature(WhatsAppWebhookRequest request, String signature) {
-        // In production, verify the HMAC SHA256 signature
-        // For now, accept all requests (use proper verification in production)
-        return true;
+    private static boolean constantTimeEquals(String a, String b) {
+        if (a == null || b == null) {
+            return false;
+        }
+        return MessageDigest.isEqual(
+                a.getBytes(StandardCharsets.UTF_8),
+                b.getBytes(StandardCharsets.UTF_8));
     }
 }

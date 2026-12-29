@@ -47,6 +47,11 @@ app:
     business-account-id: ${WHATSAPP_BUSINESS_ACCOUNT_ID:}
     phone-number-id: ${WHATSAPP_PHONE_NUMBER_ID:}
     access-token: ${WHATSAPP_ACCESS_TOKEN:}
+    # Meta app secret: inbound webhooks are accepted only when the
+    # X-Hub-Signature-256 HMAC matches (fails closed when unset).
+    app-secret: ${WHATSAPP_APP_SECRET:}
+    # Token Meta echoes on the GET webhook challenge (fails closed when unset).
+    verify-token: ${WHATSAPP_VERIFY_TOKEN:}
   razorpay:
     api-key: ${RAZORPAY_API_KEY:}
     api-secret: ${RAZORPAY_API_SECRET:}
