@@ -27,30 +27,50 @@ Authenticate gym owner and receive JWT token.
 
 ### POST /api/auth/pin/login
 
-Sign in with the dashboard PIN instead of email + password. **Unauthenticated**
-(signing in is the point) — returns the exact same JWT shape as
-`/api/auth/login`, so every guarded endpoint works identically afterwards.
+Sign in with the owner's email + dashboard PIN instead of email +
+password. **Unauthenticated** (signing in is the point). The email
+identifies which owner the PIN is checked against — never any other
+owner's row.
 
 **Request Body:**
 ```json
 {
-  "pin": "1234"
+  "email": "owner@example.com",
+  "pin": "<your-4-6-digit-pin>"
 }
 ```
 
-**Response:** same `AuthResponse` as password login.
+**Response:** same `AuthResponse` shape as password login, with a
+**scoped** token (see below).
 
 | Case | Response |
 |---|---|
-| Correct PIN | `200` + token |
-| Wrong PIN | `400` `"Incorrect PIN."` |
-| More than 5 wrong attempts within 10 minutes | `400` `"Too many wrong PINs. Wait 10 minutes, or sign in with your email and password."` — the correct PIN is refused too until the window passes. Password login is unaffected. A successful login resets the counter |
-| No PIN set yet | `400` `"No PIN set yet — sign in with your email and password, then choose a PIN in Settings."` |
+| Correct email + PIN | `200` + token (`auth_method=pin`, expires ≤ 12h) |
+| Unknown email | `400` `"Incorrect email or PIN."` |
+| Owner with no PIN set | `400` `"Incorrect email or PIN."` (byte-identical body) |
+| Wrong PIN | `400` `"Incorrect email or PIN."` (byte-identical body) |
+| 5 wrong PINs for one owner | that owner's PIN sign-in is locked for 10 minutes: further attempts answer `400` `"Too many wrong PINs. Wait 10 minutes, or sign in with your email and password."` — the correct PIN is refused too while the lock lasts. The counter and lock-until timestamp are stored on the owner row, so the lock **survives a backend restart**, applies **only to that owner**, and never affects password login or another owner. A successful PIN or password sign-in clears it |
 | Malformed (not 4–6 digits) | `400` validation error |
 
-The PIN is stored as a BCrypt hash and never logged or echoed. Each attempt
-(outcome included) is written to `audit_logs` (`PIN_LOGIN`,
-`PIN_LOGIN_FAILED`).
+The three generic cases return identical bodies, and the unknown-email
+and no-PIN paths run a dummy BCrypt compare so the response time does
+not reveal which case it was. The PIN is stored as a BCrypt hash and
+never logged or echoed. Each attempt (outcome included) is written to
+`audit_logs` (`PIN_LOGIN`, `PIN_LOGIN_FAILED`, `PIN_LOCKED`).
+
+**Scoped token.** The JWT from this endpoint carries `auth_method=pin`
+and expires after **at most 12 hours** (password login keeps the normal
+24-hour token). A PIN token can use the dashboard, members and the PIN
+endpoints (`GET`/`PUT /api/auth/pin` — changing the PIN still requires
+the current PIN), but these credential-change endpoints answer `403`:
+
+```json
+{ "error": "Forbidden", "message": "Sign in with your password to change this." }
+```
+
+- `PUT /api/auth/change-password`
+- `PUT /api/settings/razorpay` (Razorpay credential update)
+- `PUT /api/settings/whatsapp` (WhatsApp credential update)
 
 ### GET /api/auth/pin
 
@@ -73,8 +93,8 @@ Set the first PIN or change an existing one.
 **Request Body:**
 ```json
 {
-  "pin": "1234",
-  "currentPin": "9999"
+  "pin": "<new-4-6-digit-pin>",
+  "currentPin": "<current-pin>"
 }
 ```
 
@@ -551,6 +571,15 @@ Approve (activate) a pending registration.
   "message": "Access denied"
 }
 ```
+A PIN session (`auth_method=pin`) calling a credential-change endpoint
+(`PUT /api/auth/change-password`, `PUT /api/settings/razorpay`,
+`PUT /api/settings/whatsapp`) gets:
+```json
+{
+  "error": "Forbidden",
+  "message": "Sign in with your password to change this."
+}
+```
 
 ### 404 Not Found
 ```json
@@ -572,10 +601,15 @@ Approve (activate) a pending registration.
 
 ## Authentication Flow
 
-1. Login with email/password **or** the dashboard PIN (`POST /api/auth/pin/login`)
-   → both receive the same JWT token
+1. Login with email/password (24-hour token) or the dashboard PIN
+   (`POST /api/auth/pin/login` — email + PIN, token carries
+   `auth_method=pin` and expires after at most 12 hours)
 2. Include `Authorization: Bearer <token>` header in all requests
-3. Token expires after 24 hours
+3. Password tokens expire after 24 hours; PIN tokens after at most 12
 4. Use `/api/auth/me` to get current user info
-5. PIN management (`GET`/`PUT /api/auth/pin`) requires the token; there is
-   no unauthenticated PIN reset
+5. PIN management (`GET`/`PUT /api/auth/pin`) requires the token and
+   works from a PIN session too (changing the PIN still requires the
+   current PIN); there is no unauthenticated PIN reset
+6. A PIN session cannot change credentials: `PUT /api/auth/change-password`,
+   `PUT /api/settings/razorpay` and `PUT /api/settings/whatsapp` answer
+   `403 "Sign in with your password to change this."`

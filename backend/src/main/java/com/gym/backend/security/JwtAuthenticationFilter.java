@@ -61,6 +61,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                 if (ownerId != null) {
                     UserDetailsImpl userDetails = (UserDetailsImpl) userDetailsService.loadUserById(ownerId);
 
+                    // Carry the session type (password vs pin) into the
+                    // principal so credential-change endpoints can refuse
+                    // PIN sessions with a 403. Tokens issued before this
+                    // claim existed leave the password default in place.
+                    String authMethod = claims.get(JwtTokenProvider.AUTH_METHOD_CLAIM, String.class);
+                    if (authMethod != null) {
+                        userDetails.setAuthMethod(authMethod);
+                    }
+
                     UsernamePasswordAuthenticationToken authentication =
                             new UsernamePasswordAuthenticationToken(userDetails, null, userDetails.getAuthorities());
 

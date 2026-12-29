@@ -15,6 +15,7 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.UUID;
 
@@ -23,12 +24,19 @@ import java.util.UUID;
 @Slf4j
 public class DashboardService {
 
+    /**
+     * The gym's calendar day is Asia/Kolkata's — "collected today" and
+     * "expiring this week" must not follow whatever zone the JVM happens
+     * to run in.
+     */
+    private static final ZoneId GYM_ZONE = ZoneId.of("Asia/Kolkata");
+
     private final MemberRepository memberRepository;
     private final PaymentRepository paymentRepository;
     private final ReminderRepository reminderRepository;
 
     public DashboardStatsDTO getDashboardStats(UUID gymId) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(GYM_ZONE);
         LocalDateTime startOfMonth = YearMonth.now().atDay(1).atStartOfDay();
         LocalDateTime endOfMonth = YearMonth.now().atEndOfMonth().atTime(LocalTime.MAX);
 
@@ -41,8 +49,19 @@ public class DashboardService {
 
         Long newMembers = memberRepository.countNewMembersThisMonth(gymId, startOfMonth);
         BigDecimal monthlyRevenue = paymentRepository.sumCompletedPaymentsByDateRange(gymId, startOfMonth, endOfMonth);
-        BigDecimal todayRevenue = paymentRepository.sumCompletedPaymentsByDateRange(
-                gymId, today.atStartOfDay(), today.atTime(LocalTime.MAX));
+
+        // Full Asia/Kolkata calendar day for "today's collection". The
+        // boundaries are anchored at IST midnight and then rendered on the
+        // JVM's clock, which is the clock payment createdAt values are
+        // written in — so a JVM running in UTC still lands on the IST day.
+        LocalDateTime dayStart = LocalDateTime.ofInstant(
+                today.atStartOfDay(GYM_ZONE).toInstant(), ZoneId.systemDefault());
+        LocalDateTime dayEnd = LocalDateTime.ofInstant(
+                today.atTime(LocalTime.MAX).atZone(GYM_ZONE).toInstant(), ZoneId.systemDefault());
+        BigDecimal todayRevenue = paymentRepository.sumCompletedPaymentsByDateRange(gymId, dayStart, dayEnd);
+
+        // Expiring window: membership_expiry_date from today through
+        // today + 7 days, both inclusive (an 8-date window), active rows only.
         Long expiringThisWeek = (long) memberRepository
                 .findExpiringSoon(gymId, today, today.plusDays(7)).size();
 

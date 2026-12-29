@@ -51,9 +51,10 @@ the PIN-protected live view behind it all.
                  │  same services the dashboard reads — one source of numbers
                  │  stranger's number → silence (no reply, nothing logged)
                  ▼
-  DASHBOARD ── PIN or password ──▶ same JWT ──▶ live view:
-       collected today · revenue this month · expiring (7 days) ·
-       active members · pending fees · new this month
+  DASHBOARD ── password ──▶ 24h JWT ──▶ live view:
+       └── PIN: email + PIN ──▶ scoped JWT (auth_method=pin, ≤ 12h):
+        collected today · revenue this month · expiring (7 days) ·
+        active members · pending fees · new this month
 
   every WhatsApp message → whatsapp_message_logs
   every payment, renewal, owner command and PIN action → audit_logs
@@ -102,13 +103,27 @@ Design rules the whole system follows:
 
 ### Dashboard (PIN live view)
 
-- ✅ PIN sign-in (4–6 digits, BCrypt-hashed, 5 wrong attempts per 10 minutes
-  locks the endpoint) as a fast alternative to email + password — both
-  issue the same JWT
+- ✅ PIN sign-in: the owner's email + a 4–6 digit PIN (BCrypt-hashed), a
+  fast alternative to email + password — the device remembers the email
+  after the first success, so the desk tablet only types the PIN
+- ✅ Generic failure: unknown email, owner with no PIN and wrong PIN all
+  answer the identical `"Incorrect email or PIN."` — a dummy BCrypt
+  compare on the unknown-email path keeps the timing identical too
+- ✅ Persistent per-owner lockout: 5 wrong PINs lock that owner's PIN
+  sign-in for 10 minutes; the counter and lock-until timestamp live on
+  the owner row (migration `V9`), so the lock survives a backend restart
+  and never affects password login or any other owner
+- ✅ Scoped token: PIN sign-in issues a JWT with `auth_method=pin`
+  expiring after at most 12 hours; with it the dashboard, members and
+  PIN change work, while `change-password` and the Razorpay / WhatsApp
+  credential updates answer `403 "Sign in with your password to change
+  this."`
 - ✅ Live tiles: collected today, revenue this month, expiring this week,
-  active members, pending fees, new this month
-- ✅ PIN management in Settings: set the first PIN from a password session,
-  change it with the current PIN; every PIN action audited (never the PIN)
+  active members, pending fees, new this month — "today" and the
+  expiring window computed in Asia/Kolkata, not the server's zone
+- ✅ PIN management in Settings: set the first PIN from a password
+  session, change it with the current PIN; every PIN action audited
+  (never the PIN)
 
 ### Core
 
@@ -295,13 +310,31 @@ UPDATE owners SET password = '<bcrypt-hash>' WHERE email = 'owner@example.com';
 
 After signing in with email and password, open **Settings → Dashboard
 PIN** and choose a 4–6 digit PIN. From then on the login screen's **PIN**
-tab signs you in with it:
+tab signs you in with the owner's email + that PIN:
 
+- **Owner identification.** `POST /api/auth/pin/login` takes the email
+  and the PIN and verifies the PIN against the owner row that matches
+  that email — never any other owner's. Unknown email, owner with no PIN
+  and wrong PIN all return the identical generic
+  `"Incorrect email or PIN."`; the unknown-email and no-PIN paths run a
+  dummy BCrypt compare so the response time cannot tell the cases apart.
+- **Remembered email.** After a successful PIN sign-in the device keeps
+  the email in `localStorage`, so the desk tablet only types the PIN.
 - Stored as a BCrypt hash — never plaintext, never logged.
-- **5 wrong attempts in 10 minutes** locks PIN sign-in (even the correct
-  PIN is refused until the window passes); password login is unaffected.
-- Changing an existing PIN requires the current PIN.
-- Every PIN action (set, changed, login, failure) is written to
+- **Persistent per-owner lockout.** 5 wrong PINs lock PIN sign-in for
+  10 minutes **for that owner only**. The failed-attempt count and the
+  lock-until timestamp are stored on the owner row (Flyway migration
+  `V9`), so the lock survives a backend restart; a successful PIN or
+  password sign-in clears the counter. Password login and every other
+  owner are unaffected.
+- **Scoped token.** The PIN sign-in JWT carries `auth_method=pin` and
+  expires after at most 12 hours. With it the dashboard, members and the
+  PIN endpoints keep working; `PUT /api/auth/change-password`,
+  `PUT /api/settings/razorpay` and `PUT /api/settings/whatsapp` answer
+  `403 "Sign in with your password to change this."`
+- Changing an existing PIN requires the current PIN — a PIN session may
+  change its own PIN, but the current PIN still has to be typed.
+- Every PIN action (set, changed, login, failure, lockout) is written to
   `audit_logs` — the PIN itself never is.
 - Forgot the PIN? Sign in with email + password and set a new one in
   Settings; there is deliberately no public reset.
@@ -420,10 +453,11 @@ curl -X POST http://localhost:8080/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email":"owner@example.com","password":"password123"}'
 
-# Login (PIN, once one is set)
+# Login (PIN, once one is set — the email is the owner's login email;
+# <your-pin> is whatever 4–6 digit PIN the owner chose in Settings)
 curl -X POST http://localhost:8080/api/auth/pin/login \
   -H "Content-Type: application/json" \
-  -d '{"pin":"1234"}'
+  -d '{"email":"owner@example.com","pin":"<your-pin>"}'
 
 # Live stats (with auth)
 curl http://localhost:8080/api/dashboard/stats \

@@ -44,6 +44,10 @@ public class RazorpaySettingsController {
             @AuthenticationPrincipal UserDetailsImpl userDetails,
             @RequestBody UpdateRazorpaySettingsRequest request) {
 
+        // Rotating payment credentials needs a password session — a PIN
+        // token (auth_method=pin) gets a 403 here.
+        userDetails.requirePasswordSession();
+
         var gymId = userDetails.getGymId();
         settingsService.save(gymId, request.getKeyId(), request.getKeySecret(), request.getWebhookSecret());
 

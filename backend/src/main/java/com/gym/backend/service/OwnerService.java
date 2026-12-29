@@ -3,6 +3,7 @@ package com.gym.backend.service;
 import com.gym.backend.dto.AuthResponse;
 import com.gym.backend.dto.ChangePasswordRequest;
 import com.gym.backend.dto.LoginRequest;
+import com.gym.backend.dto.PinLoginRequest;
 import com.gym.backend.dto.PinSetRequest;
 import com.gym.backend.entity.Owner;
 import com.gym.backend.exception.BadRequestException;
@@ -10,6 +11,7 @@ import com.gym.backend.exception.ResourceNotFoundException;
 import com.gym.backend.repository.OwnerRepository;
 import com.gym.backend.security.JwtTokenProvider;
 import com.gym.backend.security.UserDetailsImpl;
+import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -18,8 +20,10 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
 
 @Service
 @RequiredArgsConstructor
@@ -28,13 +32,27 @@ public class OwnerService {
 
     /**
      * A PIN is four to six digits: small enough that an online attacker
-     * would eventually guess it, so wrong attempts are counted and the
-     * window closes. Password login has no equivalent lockout because the
-     * AuthenticationManager already fails per-account; this is a manual
-     * endpoint with no such backstop.
+     * would eventually guess it, so wrong attempts are counted per owner
+     * and the window closes. The count and the lock-until timestamp live
+     * on the owner row (migration V9), so a backend restart cannot clear a
+     * lock that is still in force, and one owner's lockout never touches
+     * another owner or the password login — that path is backstopped by
+     * the AuthenticationManager and is deliberately unaffected.
      */
     private static final int PIN_MAX_FAILURES = 5;
-    private static final long PIN_WINDOW_MS = 10 * 60_000L;
+    private static final int PIN_LOCK_MINUTES = 10;
+
+    /** Lockout clock: Asia/Kolkata on both write and read, never the server's default zone. */
+    private static final ZoneId GYM_ZONE = ZoneId.of("Asia/Kolkata");
+
+    /**
+     * The single answer for "unknown email", "owner has no PIN" and
+     * "wrong PIN": identical wording, so the response never says which
+     * case it was.
+     */
+    private static final String PIN_GENERIC_ERROR = "Incorrect email or PIN.";
+    private static final String PIN_LOCKED_ERROR =
+            "Too many wrong PINs. Wait 10 minutes, or sign in with your email and password.";
 
     private final OwnerRepository ownerRepository;
     private final JwtTokenProvider jwtTokenProvider;
@@ -42,8 +60,13 @@ public class OwnerService {
     private final PasswordEncoder passwordEncoder;
     private final AuditLogService auditLogService;
 
-    private final AtomicInteger pinFailures = new AtomicInteger();
-    private volatile long pinWindowStart;
+    /** A real BCrypt hash of a random value: the unknown-email path compares against it so its timing matches a wrong PIN. */
+    private String dummyPinHash;
+
+    @PostConstruct
+    void initDummyPinHash() {
+        this.dummyPinHash = passwordEncoder.encode(UUID.randomUUID().toString());
+    }
 
     public AuthResponse authenticate(LoginRequest loginRequest) {
         Authentication authentication = authenticationManager.authenticate(
@@ -54,6 +77,15 @@ public class OwnerService {
 
         Owner owner = ownerRepository.findById(ownerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Owner", "id", ownerId));
+
+        // Proving the password also clears that owner's PIN lockout: the
+        // lock exists to slow PIN guessing, and the password session is a
+        // strictly stronger proof of the same person.
+        if (owner.getPinFailedAttempts() != 0 || owner.getPinLockedUntil() != null) {
+            owner.setPinFailedAttempts(0);
+            owner.setPinLockedUntil(null);
+            ownerRepository.save(owner);
+        }
 
         String token = jwtTokenProvider.createToken(ownerId);
 
@@ -112,45 +144,64 @@ public class OwnerService {
     }
 
     /**
-     * Signs the dashboard in with the owner's PIN instead of email + password
-     * — a 4–6 digit code typed on the desk tablet, no keyboard required.
+     * Signs the dashboard in with an owner's email + PIN — a 4–6 digit
+     * code typed on the desk tablet, no keyboard or password manager
+     * required. The PIN is checked only against the owner row that
+     * matches the email, never any other owner's.
      *
-     * <p>A PIN is far shorter than a password, so unlike password login
-     * (backstopped by the AuthenticationManager's own per-account failure
-     * handling) wrong attempts are counted here by hand: five in ten minutes
-     * and the endpoint stops answering, which caps an online guesser at five
-     * tries per window instead of an unlimited stream.
+     * <p>Unknown email, owner with no PIN and wrong PIN all answer with
+     * the same generic error; the first two paths run a real BCrypt
+     * compare against a dummy hash so their timing matches a wrong PIN
+     * instead of leaking which case it was. Wrong attempts are counted on
+     * the owner row: five lock that owner's PIN sign-in for ten minutes —
+     * persisted, so the lock survives a backend restart and never affects
+     * password login or any other owner. A successful sign-in clears the
+     * counter.
      */
-    public AuthResponse loginWithPin(String pin) {
+    public AuthResponse loginWithPin(PinLoginRequest request) {
         long now = System.currentTimeMillis();
-        if (now - pinWindowStart > PIN_WINDOW_MS) {
-            pinFailures.set(0);
-            pinWindowStart = now;
-        }
-        if (pinFailures.get() >= PIN_MAX_FAILURES) {
-            throw new BadRequestException(
-                    "Too many wrong PINs. Wait 10 minutes, or sign in with your email and password.");
+        Owner owner = ownerRepository.findByEmail(request.getEmail()).orElse(null);
+
+        if (owner == null || owner.getPin() == null || owner.getPin().isBlank()) {
+            // Same work as a real comparison: response time cannot tell
+            // "no such email" or "no PIN chosen yet" from a wrong PIN.
+            passwordEncoder.matches(request.getPin(), dummyPinHash);
+            auditLogService.record("PIN_LOGIN_FAILED", "OWNER", null,
+                    owner == null ? "Unknown email" : "Owner has no PIN set", "SYSTEM");
+            throw new BadRequestException(PIN_GENERIC_ERROR);
         }
 
-        // Single-owner system: the dashboard PIN belongs to the one owner
-        // account. An owner who has never set a PIN gets a clear message
-        // rather than a silent mismatch against a null hash.
-        Owner owner = ownerRepository.findAll().stream()
-                .filter(o -> o.getPin() != null && !o.getPin().isBlank())
-                .findFirst()
-                .orElseThrow(() -> new BadRequestException(
-                        "No PIN set yet — sign in with your email and password, then choose a PIN in Settings."));
+        LocalDateTime nowLocal = LocalDateTime.now(GYM_ZONE);
+        if (owner.getPinLockedUntil() != null) {
+            if (nowLocal.isBefore(owner.getPinLockedUntil())) {
+                throw new BadRequestException(PIN_LOCKED_ERROR);
+            }
+            // The ten minutes are up: the owner gets a fresh five attempts.
+            owner.setPinFailedAttempts(0);
+            owner.setPinLockedUntil(null);
+        }
 
-        if (!passwordEncoder.matches(pin, owner.getPin())) {
-            int failures = pinFailures.incrementAndGet();
-            log.warn("Wrong dashboard PIN (attempt {}/{})", failures, PIN_MAX_FAILURES);
+        if (!passwordEncoder.matches(request.getPin(), owner.getPin())) {
+            int failures = owner.getPinFailedAttempts() + 1;
+            owner.setPinFailedAttempts(failures);
+            if (failures >= PIN_MAX_FAILURES) {
+                owner.setPinLockedUntil(nowLocal.plus(PIN_LOCK_MINUTES, ChronoUnit.MINUTES));
+                auditLogService.record("PIN_LOCKED", "OWNER", owner.getId(),
+                        "PIN sign-in locked for " + PIN_LOCK_MINUTES + " minutes", owner.getId().toString());
+            }
+            ownerRepository.save(owner);
             auditLogService.record("PIN_LOGIN_FAILED", "OWNER", owner.getId(),
-                    "Wrong PIN entered", owner.getId().toString());
-            throw new BadRequestException("Incorrect PIN.");
+                    "Wrong PIN entered (" + failures + "/" + PIN_MAX_FAILURES + ")", owner.getId().toString());
+            // Even the fifth wrong PIN answers with the generic error; the
+            // lockout message appears only once the lock is in force.
+            throw new BadRequestException(PIN_GENERIC_ERROR);
         }
 
-        pinFailures.set(0);
-        String token = jwtTokenProvider.createToken(owner.getId());
+        owner.setPinFailedAttempts(0);
+        owner.setPinLockedUntil(null);
+        ownerRepository.save(owner);
+
+        String token = jwtTokenProvider.createToken(owner.getId(), JwtTokenProvider.AUTH_METHOD_PIN);
         auditLogService.record("PIN_LOGIN", "OWNER", owner.getId(),
                 "Dashboard opened with PIN", owner.getId().toString());
         log.info("Owner {} opened the dashboard with PIN", owner.getId());
@@ -161,7 +212,7 @@ public class OwnerService {
                 .name(owner.getName())
                 .email(owner.getEmail())
                 .phoneNumber(owner.getPhoneNumber())
-                .expiresAt(System.currentTimeMillis() + 86400000L)
+                .expiresAt(now + jwtTokenProvider.getValidityMs(JwtTokenProvider.AUTH_METHOD_PIN))
                 .build();
     }
 

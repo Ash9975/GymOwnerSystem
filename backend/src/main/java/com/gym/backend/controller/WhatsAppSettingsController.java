@@ -36,6 +36,10 @@ public class WhatsAppSettingsController {
             @AuthenticationPrincipal UserDetailsImpl userDetails,
             @Valid @RequestBody UpdateWhatsAppSettingsRequest request) {
 
+        // Rotating WhatsApp credentials needs a password session — a PIN
+        // token (auth_method=pin) gets a 403 here.
+        userDetails.requirePasswordSession();
+
         var gymId = userDetails.getGymId();
 
         providerFactory.writeSetting(gymId, WhatsAppProviderFactory.KEY_PROVIDER,

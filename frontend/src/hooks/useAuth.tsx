@@ -7,8 +7,8 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (credentials: { email: string; password: string }) => Promise<void>;
-  /** Signs in with the dashboard PIN — same session, no password typed. */
-  pinLogin: (pin: string) => Promise<void>;
+  /** Signs in with email + dashboard PIN — scoped session, no password typed. */
+  pinLogin: (email: string, pin: string) => Promise<void>;
   logout: () => void;
 }
 
@@ -47,8 +47,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     establishSession(await authAPI.login(credentials));
   };
 
-  const pinLogin = async (pin: string) => {
-    establishSession(await authAPI.pinLogin(pin));
+  const pinLogin = async (email: string, pin: string) => {
+    establishSession(await authAPI.pinLogin(email, pin));
   };
 
   const logout = () => {

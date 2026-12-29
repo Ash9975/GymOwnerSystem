@@ -21,8 +21,11 @@ export const LoginPage: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   // Two ways in: the full password (always available) and the dashboard PIN
   // (once the owner has chosen one in Settings) — a tablet on the front desk
-  // shouldn't need a password manager.
+  // shouldn't need a password manager. The PIN sign-in names the owner by
+  // email; the device remembers it after the first success, so from then on
+  // the tablet only types the PIN.
   const [mode, setMode] = useState<'password' | 'pin'>('password');
+  const [pinEmail, setPinEmail] = useState(() => localStorage.getItem('pinEmail') ?? '');
   const [pin, setPin] = useState('');
   const navigate = useNavigate();
 
@@ -47,19 +50,27 @@ export const LoginPage: React.FC = () => {
   const onPinSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    const email = pinEmail.trim();
+    if (!email) {
+      setFormError('Email is required');
+      return;
+    }
     if (!/^\d{4,6}$/.test(pin)) {
       setFormError('PIN must be 4 to 6 digits');
       return;
     }
     try {
-      await pinLogin(pin);
+      await pinLogin(email, pin);
+      // Remember which owner signs in from this device — the desk tablet
+      // types only the PIN from here on.
+      localStorage.setItem('pinEmail', email);
       navigate('/');
     } catch (err: any) {
       const data = err?.response?.data;
       setFormError(
         data?.message ||
           (data?.messages && Object.values(data.messages)[0]) ||
-          'Incorrect PIN'
+          'Incorrect email or PIN.'
       );
     }
   };
@@ -164,6 +175,24 @@ export const LoginPage: React.FC = () => {
               {formError}
             </div>
           )}
+
+          <div>
+            <label className="text-sm font-medium text-foreground" htmlFor="pin-email">
+              Email
+            </label>
+            <Input
+              id="pin-email"
+              type="email"
+              placeholder="owner@gym.com"
+              value={pinEmail}
+              onChange={(e) => setPinEmail(e.target.value)}
+              className="mt-1"
+              autoComplete="username"
+            />
+            <p className="mt-1 text-xs text-coolgrey">
+              Remembered on this device after the first sign-in.
+            </p>
+          </div>
 
           <div>
             <label className="text-sm font-medium text-foreground" htmlFor="pin">

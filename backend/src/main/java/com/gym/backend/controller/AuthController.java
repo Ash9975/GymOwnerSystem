@@ -5,10 +5,12 @@ import com.gym.backend.dto.ChangePasswordRequest;
 import com.gym.backend.dto.LoginRequest;
 import com.gym.backend.dto.PinLoginRequest;
 import com.gym.backend.dto.PinSetRequest;
+import com.gym.backend.security.UserDetailsImpl;
 import com.gym.backend.service.OwnerService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
@@ -43,23 +45,26 @@ public class AuthController {
     /**
      * Changes the owner's password. Requires a valid JWT (authenticated) and the
      * current password - there is no public or unauthenticated password reset.
+     * A PIN session may not: re-keying the account needs the password.
      */
     @PutMapping("/change-password")
-    public ResponseEntity<Void> changePassword(@RequestHeader("Authorization") String authHeader,
+    public ResponseEntity<Void> changePassword(@AuthenticationPrincipal UserDetailsImpl userDetails,
                                                @Valid @RequestBody ChangePasswordRequest request) {
-        String token = authHeader.substring(7);
-        ownerService.changePassword(ownerService.getOwnerIdFromToken(token), request);
+        userDetails.requirePasswordSession();
+        ownerService.changePassword(userDetails.getId(), request);
         return ResponseEntity.ok().build();
     }
 
     /**
      * Quick PIN sign-in for the dashboard — no keyboard, no password manager.
-     * Deliberately unauthenticated (that is the point of signing in) and
-     * rate-limited to five wrong attempts per ten minutes inside the service.
+     * Deliberately unauthenticated (that is the point of signing in): the
+     * email identifies the owner, the PIN is verified against that owner
+     * only, and wrong attempts lock that owner's PIN sign-in (5 in 10
+     * minutes, persisted on the owner row so a restart cannot clear it).
      */
     @PostMapping("/pin/login")
     public ResponseEntity<AuthResponse> pinLogin(@Valid @RequestBody PinLoginRequest request) {
-        return ResponseEntity.ok(ownerService.loginWithPin(request.getPin()));
+        return ResponseEntity.ok(ownerService.loginWithPin(request));
     }
 
     /** Whether a PIN exists yet — the Settings screen shows "Choose" vs "Change". */

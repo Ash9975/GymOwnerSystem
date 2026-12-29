@@ -40,6 +40,14 @@ public class Owner {
     @Column(name = "pin")
     private String pin;
 
+    /** Wrong PIN attempts since the last success — persisted so a restart cannot reset a lockout. */
+    @Column(name = "pin_failed_attempts", nullable = false)
+    private Integer pinFailedAttempts = 0;
+
+    /** While in the future, this owner's PIN sign-in is locked (10 minutes from the 5th wrong attempt). */
+    @Column(name = "pin_locked_until")
+    private LocalDateTime pinLockedUntil;
+
     @Column(name = "is_active")
     private Boolean isActive = true;
 
