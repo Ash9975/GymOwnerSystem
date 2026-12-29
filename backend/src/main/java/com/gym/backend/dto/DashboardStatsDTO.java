@@ -14,6 +14,13 @@ public class DashboardStatsDTO {
     private BigDecimal totalPendingAmount;
     private Long newMembers;
     private BigDecimal monthlyRevenue;
+
+    /** What came in since midnight — the number the owner checks first. */
+    private BigDecimal todayRevenue;
+
+    /** Active memberships expiring in the next 7 days (not already expired). */
+    private Long expiringThisWeek;
+
     private Long expiredMemberships;
 
     /**

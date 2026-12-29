@@ -1,6 +1,6 @@
 import React from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
-import { Users, CreditCard, TrendingUp, Calendar, Loader2 } from 'lucide-react';
+import { Users, CreditCard, TrendingUp, Calendar, Loader2, Wallet, CalendarClock } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { dashboardAPI } from '@/services/api';
 import { formatCurrency, formatDate } from '@/lib/utils';
@@ -47,14 +47,15 @@ export const DashboardPage: React.FC = () => {
           </button>
         </div>
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <StatCard icon={Users} title="Members" value={stats.totalActiveMembers} />
-
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {/* Six tiles, two rows of three on desktop: the two the automation
+              flow lives on — what came in today and who is about to lapse —
+              sit first, where the eye lands. */}
           <StatCard
-            icon={CreditCard}
-            title="Pending"
-            value={formatCurrency(stats.totalPendingAmount)}
-            subtitle={`(${stats.membersWithPendingFees} members)`}
+            icon={Wallet}
+            title="Collected today"
+            value={formatCurrency(stats.todayRevenue)}
+            subtitle="since midnight"
           />
 
           <StatCard
@@ -62,6 +63,22 @@ export const DashboardPage: React.FC = () => {
             title="Revenue"
             value={formatCurrency(stats.monthlyRevenue)}
             subtitle="this month"
+          />
+
+          <StatCard
+            icon={CalendarClock}
+            title="Expiring"
+            value={stats.expiringThisWeek}
+            subtitle="in the next 7 days"
+          />
+
+          <StatCard icon={Users} title="Members" value={stats.totalActiveMembers} />
+
+          <StatCard
+            icon={CreditCard}
+            title="Pending"
+            value={formatCurrency(stats.totalPendingAmount)}
+            subtitle={`(${stats.membersWithPendingFees} members)`}
           />
 
           <StatCard icon={Calendar} title="New" value={stats.newMembers} subtitle="this month" />

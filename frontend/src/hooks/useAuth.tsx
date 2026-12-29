@@ -7,6 +7,8 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   login: (credentials: { email: string; password: string }) => Promise<void>;
+  /** Signs in with the dashboard PIN — same session, no password typed. */
+  pinLogin: (pin: string) => Promise<void>;
   logout: () => void;
 }
 
@@ -32,14 +34,21 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, []);
 
-  const login = async (credentials: { email: string; password: string }) => {
-    const response = await authAPI.login(credentials);
+  const establishSession = (response: { data: AuthResponse }) => {
     const token = response.data.token;
     if (!token) {
       throw new Error('Login failed: no token received from the server');
     }
     localStorage.setItem('authToken', token);
     setUser(response.data);
+  };
+
+  const login = async (credentials: { email: string; password: string }) => {
+    establishSession(await authAPI.login(credentials));
+  };
+
+  const pinLogin = async (pin: string) => {
+    establishSession(await authAPI.pinLogin(pin));
   };
 
   const logout = () => {
@@ -53,6 +62,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       isAuthenticated: !!user,
       isLoading,
       login,
+      pinLogin,
       logout,
     }}>
       {children}

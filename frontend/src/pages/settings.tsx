@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import api from '@/services/api';
 import { RazorpayCard } from '@/components/settings/razorpay-card';
+import { PinCard } from '@/components/settings/pin-card';
 
 interface ProviderInfo {
   id: string;
@@ -337,6 +338,9 @@ export const SettingsPage: React.FC = () => {
 
       {/* ── Online payments ── */}
       <RazorpayCard />
+
+      {/* ── Quick dashboard unlock ── */}
+      <PinCard />
     </div>
   );
 };

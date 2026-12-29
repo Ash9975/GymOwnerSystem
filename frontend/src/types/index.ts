@@ -61,6 +61,10 @@ export interface DashboardStats {
   totalPendingAmount: number;
   newMembers: number;
   monthlyRevenue: number;
+  /** What came in since midnight — the first number the owner checks. */
+  todayRevenue: number;
+  /** Active memberships expiring within the next 7 days. */
+  expiringThisWeek: number;
   /** Last few payments, newest first — the dashboard's "what just came in". */
   recentPayments?: RecentPayment[];
 }

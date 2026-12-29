@@ -3,11 +3,15 @@ package com.gym.backend.controller;
 import com.gym.backend.dto.AuthResponse;
 import com.gym.backend.dto.ChangePasswordRequest;
 import com.gym.backend.dto.LoginRequest;
+import com.gym.backend.dto.PinLoginRequest;
+import com.gym.backend.dto.PinSetRequest;
 import com.gym.backend.service.OwnerService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -45,6 +49,36 @@ public class AuthController {
                                                @Valid @RequestBody ChangePasswordRequest request) {
         String token = authHeader.substring(7);
         ownerService.changePassword(ownerService.getOwnerIdFromToken(token), request);
+        return ResponseEntity.ok().build();
+    }
+
+    /**
+     * Quick PIN sign-in for the dashboard — no keyboard, no password manager.
+     * Deliberately unauthenticated (that is the point of signing in) and
+     * rate-limited to five wrong attempts per ten minutes inside the service.
+     */
+    @PostMapping("/pin/login")
+    public ResponseEntity<AuthResponse> pinLogin(@Valid @RequestBody PinLoginRequest request) {
+        return ResponseEntity.ok(ownerService.loginWithPin(request.getPin()));
+    }
+
+    /** Whether a PIN exists yet — the Settings screen shows "Choose" vs "Change". */
+    @GetMapping("/pin")
+    public ResponseEntity<Map<String, Boolean>> pinStatus(@RequestHeader("Authorization") String authHeader) {
+        String token = authHeader.substring(7);
+        return ResponseEntity.ok(Map.of(
+                "configured", ownerService.hasPin(ownerService.getOwnerIdFromToken(token))));
+    }
+
+    /**
+     * Sets or changes the dashboard PIN. Requires a valid JWT; changing an
+     * existing PIN also requires the current PIN.
+     */
+    @PutMapping("/pin")
+    public ResponseEntity<Void> setPin(@RequestHeader("Authorization") String authHeader,
+                                       @Valid @RequestBody PinSetRequest request) {
+        String token = authHeader.substring(7);
+        ownerService.setPin(ownerService.getOwnerIdFromToken(token), request);
         return ResponseEntity.ok().build();
     }
 }

@@ -17,8 +17,13 @@ const loginSchema = z.object({
 type LoginFormData = z.infer<typeof loginSchema>;
 
 export const LoginPage: React.FC = () => {
-  const { login, isLoading } = useAuth();
+  const { login, pinLogin, isLoading } = useAuth();
   const [formError, setFormError] = useState<string | null>(null);
+  // Two ways in: the full password (always available) and the dashboard PIN
+  // (once the owner has chosen one in Settings) — a tablet on the front desk
+  // shouldn't need a password manager.
+  const [mode, setMode] = useState<'password' | 'pin'>('password');
+  const [pin, setPin] = useState('');
   const navigate = useNavigate();
 
   const {
@@ -39,6 +44,31 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  const onPinSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+    if (!/^\d{4,6}$/.test(pin)) {
+      setFormError('PIN must be 4 to 6 digits');
+      return;
+    }
+    try {
+      await pinLogin(pin);
+      navigate('/');
+    } catch (err: any) {
+      const data = err?.response?.data;
+      setFormError(
+        data?.message ||
+          (data?.messages && Object.values(data.messages)[0]) ||
+          'Incorrect PIN'
+      );
+    }
+  };
+
+  const switchMode = (next: 'password' | 'pin') => {
+    setMode(next);
+    setFormError(null);
+  };
+
   return (
     <div className="relative flex min-h-dvh items-center justify-center bg-background p-4">
       {/* Theme switch on the public screens too — a gym owner signing in
@@ -56,7 +86,25 @@ export const LoginPage: React.FC = () => {
           </h1>
         </div>
 
-        {/* Login Form */}
+        {/* Sign-in mode: password always, PIN once one has been chosen */}
+        <div className="grid grid-cols-2 gap-1 rounded-lg border border-edge bg-surface p-1">
+          {(['password', 'pin'] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              onClick={() => switchMode(m)}
+              className={`rounded-md py-2 text-sm font-medium transition-colors ${
+                mode === m
+                  ? 'bg-electric text-charcoal'
+                  : 'text-coolgrey active:bg-foreground/5'
+              }`}
+            >
+              {m === 'password' ? 'Password' : 'PIN'}
+            </button>
+          ))}
+        </div>
+
+        {mode === 'password' ? (
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
           {formError && (
             <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
@@ -109,6 +157,47 @@ export const LoginPage: React.FC = () => {
             )}
           </Button>
         </form>
+        ) : (
+        <form onSubmit={onPinSubmit} className="space-y-4">
+          {formError && (
+            <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+              {formError}
+            </div>
+          )}
+
+          <div>
+            <label className="text-sm font-medium text-foreground" htmlFor="pin">
+              PIN
+            </label>
+            <Input
+              id="pin"
+              type="password"
+              inputMode="numeric"
+              maxLength={6}
+              placeholder="••••"
+              value={pin}
+              onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+              className="mt-1 tracking-[0.5em]"
+              autoComplete="off"
+              autoFocus
+            />
+            <p className="mt-1 text-xs text-coolgrey">
+              4–6 digits. Set or change it in Settings.
+            </p>
+          </div>
+
+          <Button type="submit" className="w-full" disabled={isLoading}>
+            {isLoading ? (
+              <>
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Signing in...
+              </>
+            ) : (
+              'Unlock Dashboard'
+            )}
+          </Button>
+        </form>
+        )}
       </div>
     </div>
   );

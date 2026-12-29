@@ -41,6 +41,10 @@ public class DashboardService {
 
         Long newMembers = memberRepository.countNewMembersThisMonth(gymId, startOfMonth);
         BigDecimal monthlyRevenue = paymentRepository.sumCompletedPaymentsByDateRange(gymId, startOfMonth, endOfMonth);
+        BigDecimal todayRevenue = paymentRepository.sumCompletedPaymentsByDateRange(
+                gymId, today.atStartOfDay(), today.atTime(LocalTime.MAX));
+        Long expiringThisWeek = (long) memberRepository
+                .findExpiringSoon(gymId, today, today.plusDays(7)).size();
 
         List<PaymentDTO> recentPayments = paymentRepository
                 .findTop5ByGymIdOrderByCreatedAtDesc(gymId)
@@ -54,6 +58,8 @@ public class DashboardService {
                 .totalPendingAmount(totalPendingAmount)
                 .newMembers(newMembers)
                 .monthlyRevenue(monthlyRevenue != null ? monthlyRevenue : BigDecimal.ZERO)
+                .todayRevenue(todayRevenue != null ? todayRevenue : BigDecimal.ZERO)
+                .expiringThisWeek(expiringThisWeek)
                 .recentPayments(recentPayments)
                 .build();
     }

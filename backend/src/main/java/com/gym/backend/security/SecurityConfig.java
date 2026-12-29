@@ -29,9 +29,14 @@ public class SecurityConfig {
                 .cors(cors -> cors.disable())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        // Password change requires a valid JWT - must be declared BEFORE the
-                        // broad /api/auth/** permitAll rule (first matching rule wins).
+                        // Password change and PIN management require a valid JWT -
+                        // must be declared BEFORE the broad /api/auth/** permitAll
+                        // rule (first matching rule wins). /api/auth/pin/login is
+                        // deliberately NOT in this list: signing in with the PIN is
+                        // the unauthenticated entry point, and it carries its own
+                        // attempt lockout.
                         .requestMatchers("/api/auth/change-password").authenticated()
+                        .requestMatchers("/api/auth/pin").authenticated()
                         .requestMatchers("/api/auth/**").permitAll()
                         .requestMatchers("/api/public/**").permitAll()
                         // Razorpay and Meta call these with no JWT; the

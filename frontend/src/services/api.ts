@@ -56,6 +56,13 @@ export const authAPI = {
   login: (credentials: { email: string; password: string }) =>
     api.post<AuthResponse>('/auth/login', credentials),
   getCurrentUser: () => api.get<AuthResponse>('/auth/me'),
+  /** Quick dashboard sign-in with the PIN — issues the same JWT as password login. */
+  pinLogin: (pin: string) => api.post<AuthResponse>('/auth/pin/login', { pin }),
+  /** Whether a dashboard PIN has been chosen yet (drives Choose vs Change). */
+  pinStatus: () => api.get<{ configured: boolean }>('/auth/pin'),
+  /** Sets the PIN; currentPin is required when one already exists. */
+  setPin: (pin: string, currentPin?: string) =>
+    api.put<void>('/auth/pin', { pin, currentPin }),
 };
 
 // Member APIs
