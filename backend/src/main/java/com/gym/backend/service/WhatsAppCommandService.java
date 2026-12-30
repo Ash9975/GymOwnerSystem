@@ -10,6 +10,7 @@ import com.gym.backend.integration.whatsapp.provider.MetaWhatsAppProvider;
 import com.gym.backend.repository.MemberRepository;
 import com.gym.backend.repository.OwnerRepository;
 import com.gym.backend.repository.PaymentRepository;
+import com.gym.backend.util.GymTime;
 import com.gym.backend.util.Money;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -17,7 +18,8 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.LocalTime;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
@@ -60,11 +62,6 @@ public class WhatsAppCommandService {
     private final MembershipRenewalService renewalService;
     private final WhatsAppService whatsAppService;
 
-    /** True when the sender is a known owner — commands are ignored otherwise. */
-    public boolean isAuthorizedOwner(String from) {
-        return resolveOwner(from) != null;
-    }
-
     /** Route one inbound text from an owner and send the reply. */
     public void handle(String from, String text) {
         Owner owner = resolveOwner(from);
@@ -74,7 +71,7 @@ public class WhatsAppCommandService {
         }
         if (owner.getGym() == null) {
             send(from, "This owner account has no gym configured, so I can't look anything up. "
-                    + "Finish the dashboard setup and try again.");
+                    + "Finish the dashboard setup and try again.", null);
             return;
         }
 
@@ -88,12 +85,14 @@ public class WhatsAppCommandService {
             reply = "Sorry — that failed on our side. Nothing was recorded. "
                     + "Try again, or use the dashboard.";
         }
-        send(from, reply);
+        send(from, reply, owner.getGym().getId());
     }
 
-    private void send(String from, String reply) {
+    /** The reply, logged against the gym that asked for it (V13). */
+    private void send(String from, String reply, UUID gymId) {
         whatsAppService.sendMessage(from, reply,
-                com.gym.backend.entity.WhatsAppMessageLog.MessageType.OWNER_COMMAND_RESPONSE);
+                com.gym.backend.entity.WhatsAppMessageLog.MessageType.OWNER_COMMAND_RESPONSE,
+                gymId);
     }
 
     /** Pure-ish routing: what to reply to this text. */
@@ -101,12 +100,13 @@ public class WhatsAppCommandService {
         String text = rawText == null ? "" : rawText.trim().replaceAll("\\s+", " ");
         String lower = text.toLowerCase(Locale.ROOT);
         UUID gymId = owner.getGym().getId();
+        ZoneId zone = GymTime.zone(owner.getGym());
 
         if (lower.equals("report")) {
-            return report(gymId);
+            return report(gymId, zone);
         }
         if (lower.equals("due today")) {
-            return dueToday(gymId);
+            return dueToday(gymId, zone);
         }
         if (lower.equals("help")) {
             return help();
@@ -119,12 +119,18 @@ public class WhatsAppCommandService {
         return "I didn't understand that.\n\n" + help();
     }
 
-    /** report — the dashboard's headline numbers, in the chat. */
-    private String report(UUID gymId) {
-        LocalDate today = LocalDate.now();
+    /**
+     * report — the dashboard's headline numbers, in the chat.
+     *
+     * <p>Same zone and same day bounds as the dashboard, so the tile and the
+     * text can never disagree about what "today" means.
+     */
+    private String report(UUID gymId, ZoneId zone) {
+        LocalDate today = LocalDate.now(zone);
+        LocalDateTime[] day = dashboardService.dayRange(gymId);
         DashboardStatsDTO stats = dashboardService.getDashboardStats(gymId);
         BigDecimal todayCollected = paymentRepository.sumCompletedPaymentsByDateRange(
-                gymId, today.atStartOfDay(), today.atTime(LocalTime.MAX));
+                gymId, day[0], day[1]);
         long expiringThisWeek = memberRepository
                 .findExpiringSoon(gymId, today, today.plusDays(7)).size();
 
@@ -138,8 +144,8 @@ public class WhatsAppCommandService {
     }
 
     /** due today — everyone whose membership runs out today (or already did). */
-    private String dueToday(UUID gymId) {
-        LocalDate today = LocalDate.now();
+    private String dueToday(UUID gymId, ZoneId zone) {
+        LocalDate today = LocalDate.now(zone);
         List<Member> due = memberRepository.findExpiringSoon(gymId, NO_LOWER_BOUND, today)
                 .stream()
                 .sorted(Comparator.comparing(Member::getMembershipExpiryDate))
@@ -260,23 +266,20 @@ public class WhatsAppCommandService {
     /**
      * The sender, or null when they are not an owner.
      *
-     * <p>Matched against the owners table first (any formatting), then the
-     * OWNER_WHATSAPP_NUMBER fallback for an install where the owner row has
-     * no phone of its own — single-owner system, so that number maps to the
-     * only owner there is.
+     * <p>Matched against the owners table only, any formatting. There is no
+     * configured-number fallback: one number mapping to "whichever owner
+     * happens to be the only one" is exactly the ambiguity multi-gym installs
+     * cannot afford, and an owner row with no phone cannot recognise itself
+     * either way.
      */
     private Owner resolveOwner(String from) {
         if (from == null || from.isBlank()) {
             return null;
         }
-        List<Owner> owners = ownerRepository.findAll();
-        for (Owner owner : owners) {
+        for (Owner owner : ownerRepository.findAll()) {
             if (sameNumber(owner.getPhoneNumber(), from)) {
                 return owner;
             }
-        }
-        if (whatsAppService.isOwnerWhatsAppNumber(from) && owners.size() == 1) {
-            return owners.get(0);
         }
         return null;
     }

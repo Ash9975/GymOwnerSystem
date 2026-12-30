@@ -83,7 +83,8 @@ public class MemberPaymentService {
         memberRepository.save(member);
 
         auditLogService.recordMember("RENEWAL_ORDER_CREATED", member.getId(),
-                "Order " + order.orderId() + " for ₹" + Money.display(amount), "MEMBER_SELF");
+                "Order " + order.orderId() + " for ₹" + Money.display(amount), "MEMBER_SELF",
+                gymId(member));
 
         return RazorpayOrderResponseDTO.builder()
                 .registrationId(null)
@@ -131,7 +132,7 @@ public class MemberPaymentService {
         if (!valid) {
             log.warn("Rejected an unverifiable Razorpay signature for member {}", member.getId());
             auditLogService.recordMember("RENEWAL_VERIFICATION_REJECTED", member.getId(),
-                    "Order " + request.getOrderId(), "MEMBER_SELF");
+                    "Order " + request.getOrderId(), "MEMBER_SELF", gymId(member));
             throw new BadRequestException("Could not verify that payment. Nothing was recorded.");
         }
 

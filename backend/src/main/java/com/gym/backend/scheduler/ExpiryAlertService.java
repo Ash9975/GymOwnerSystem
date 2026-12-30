@@ -3,8 +3,10 @@ package com.gym.backend.scheduler;
 import com.gym.backend.entity.Member;
 import com.gym.backend.entity.WhatsAppMessageLog;
 import com.gym.backend.integration.whatsapp.WhatsAppService;
+import com.gym.backend.repository.GymRepository;
 import com.gym.backend.repository.MemberRepository;
 import com.gym.backend.repository.WhatsAppMessageLogRepository;
+import com.gym.backend.util.GymTime;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -42,6 +44,7 @@ public class ExpiryAlertService {
     private final MemberRepository memberRepository;
     private final WhatsAppMessageLogRepository messageLogRepository;
     private final WhatsAppService whatsAppService;
+    private final GymRepository gymRepository;
 
     /**
      * Hourly sweep, at a minute chosen to avoid the top of the hour so it
@@ -54,7 +57,6 @@ public class ExpiryAlertService {
     @Scheduled(cron = "${app.scheduling.expiry-alert-cron:0 17 * * * *}")
     @Transactional
     public void runSweep() {
-        LocalDate today = LocalDate.now();
         int sent = 0;
 
         for (Member member : activeMembers()) {
@@ -62,6 +64,10 @@ public class ExpiryAlertService {
                 continue;
             }
 
+            // The gym's day, not the JVM's: "expires today" is a statement
+            // about the gym's calendar, and the sweep covers every gym at
+            // once (see GymTime).
+            LocalDate today = GymTime.today(member.getGym());
             LocalDate expiry = member.getMembershipExpiryDate();
             long daysLeft = java.time.temporal.ChronoUnit.DAYS.between(today, expiry);
 
@@ -122,9 +128,17 @@ public class ExpiryAlertService {
     private List<Member> activeMembers() {
         // All gyms: the scheduler runs on the deployment, not on one gym's
         // behalf, so it must not filter by a gym id it doesn't have.
+        //
+        // The window is two days wider at each end than the offsets actually
+        // need, because which calendar day it is depends on the member's own
+        // gym zone: the fetch has to reach someone whose local "today" is
+        // ahead of or behind the JVM's. Loading a couple of extra rows costs
+        // nothing — the precise per-member offset check still decides whether
+        // anything is sent.
         LocalDate today = LocalDate.now();
         return memberRepository.findExpiringSoonAllGyms(
-                today.minusDays(GRACE_DAYS), today.plusDays(MEMBER_WARN_OFFSETS[0]));
+                today.minusDays(GRACE_DAYS + 2),
+                today.plusDays(MEMBER_WARN_OFFSETS[0] + 2));
     }
 
     /**
@@ -147,13 +161,18 @@ public class ExpiryAlertService {
 
     /** Exposed for the dashboard: members expiring inside the warning window. */
     public List<Member> expiringWithin(UUID gymId, int days) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = todayFor(gymId);
         return memberRepository.findExpiringSoon(gymId, today, today.plusDays(days));
     }
 
     /** Members past expiry still inside the grace window. */
     public List<Member> recentlyExpired(UUID gymId) {
-        LocalDate today = LocalDate.now();
+        LocalDate today = todayFor(gymId);
         return memberRepository.findExpiringSoon(gymId, today.minusDays(GRACE_DAYS), today);
+    }
+
+    /** The gym's own today — same rule the dashboard and the sweep use. */
+    private LocalDate todayFor(UUID gymId) {
+        return GymTime.today(gymRepository.findById(gymId).orElse(null));
     }
 }

@@ -30,6 +30,7 @@ public class ReminderScheduler {
         List<Reminder> dueReminders = reminderRepository.findDueReminders(LocalDateTime.now());
 
         for (Reminder reminder : dueReminders) {
+            stampGym(reminder);
             try {
                 processReminder(reminder);
                 reminder.setStatus(Reminder.ReminderStatus.SENT);
@@ -45,6 +46,18 @@ public class ReminderScheduler {
         }
 
         log.info("Processed {} due reminders", dueReminders.size());
+    }
+
+    /**
+     * Which gym the reminder belongs to (V13), taken from its member — the
+     * reminder row itself predates the column.
+     */
+    private void stampGym(Reminder reminder) {
+        if (reminder.getGymId() == null
+                && reminder.getMember() != null
+                && reminder.getMember().getGym() != null) {
+            reminder.setGymId(reminder.getMember().getGym().getId());
+        }
     }
 
     private void processReminder(Reminder reminder) {
@@ -78,7 +91,8 @@ public class ReminderScheduler {
                     member.getMembershipAmount()
             );
             whatsAppService.sendMessage(member.getPhoneNumber(), message,
-                    com.gym.backend.entity.WhatsAppMessageLog.MessageType.PAYMENT_REMINDER);
+                    com.gym.backend.entity.WhatsAppMessageLog.MessageType.PAYMENT_REMINDER,
+                    member.getGym() != null ? member.getGym().getId() : null);
             log.info("Sent payment reminder for member: {}", member.getFullName());
         }
     }

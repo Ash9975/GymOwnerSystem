@@ -1,12 +1,14 @@
 package com.gym.backend.integration.whatsapp;
 
+import com.gym.backend.entity.Gym;
 import com.gym.backend.entity.Member;
+import com.gym.backend.entity.Owner;
 import com.gym.backend.entity.WhatsAppMessageLog;
-import com.gym.backend.integration.whatsapp.provider.MetaWhatsAppProvider;
 import com.gym.backend.integration.whatsapp.provider.WhatsAppProvider;
 import com.gym.backend.integration.whatsapp.provider.WhatsAppProviderFactory;
 import com.gym.backend.integration.whatsapp.provider.WhatsAppSendException;
 import com.gym.backend.repository.MemberRepository;
+import com.gym.backend.repository.OwnerRepository;
 import com.gym.backend.repository.WhatsAppMessageLogRepository;
 import com.gym.backend.service.MemberPaymentLinkService;
 import lombok.RequiredArgsConstructor;
@@ -46,13 +48,11 @@ public class WhatsAppService {
      */
     public static final String MANUAL_MESSAGE_ID = "wa-link";
 
-    @Value("${app.owner.whatsapp-number:}")
-    private String ownerWhatsAppNumber;
-
     private final MemberRepository memberRepository;
     private final WhatsAppMessageLogRepository messageLogRepository;
     private final WhatsAppProviderFactory providerFactory;
     private final MemberPaymentLinkService paymentLinkService;
+    private final OwnerRepository ownerRepository;
 
     /** Welcome message on joining. */
     public WhatsAppMessageLog sendWelcomeMessage(Member member) {
@@ -149,13 +149,45 @@ public class WhatsAppService {
         String marker = "expiry:" + expiry + ":d" + markerOffset;
 
         if (toOwner) {
-            // Owner alerts go to the configured owner number, not the member's.
-            String owner = ownerWhatsAppNumber != null && !ownerWhatsAppNumber.isBlank()
-                    ? ownerWhatsAppNumber
-                    : member.getGym() != null ? member.getGym().getPhoneNumber() : member.getPhoneNumber();
+            // The alert goes to the owner of *this member's* gym. Reading a
+            // number from configuration instead would deliver gym B's member
+            // name, phone, expiry and amount to whoever owns the deployment's
+            // single configured number — gym A's owner, in a two-gym install.
+            String owner = ownerRecipient(member);
+            if (owner == null || owner.isBlank()) {
+                log.warn("No owner or gym phone on file for gym {}; expiry alert for member {} skipped",
+                        member.getGym() != null ? member.getGym().getId() : null, member.getId());
+                // Still written as a FAILED row, with the same dedup marker a
+                // real send would carry: an alert the owner never hears about
+                // is worse than one visible in the log, and one row per expiry
+                // cycle is enough — without the marker the sweep would stack a
+                // fresh failure every run.
+                return logSkippedOwnerAlert(member, message, type, marker);
+            }
             return sendMessageTo(owner, message, type, member, marker);
         }
         return sendMessageTo(member.getPhoneNumber(), message, type, member, marker);
+    }
+
+    /**
+     * Who hears about a lapse at this gym: the owner of that gym first, the
+     * gym's own front-desk number if no owner has one. Null when neither
+     * exists — the caller skips rather than guessing at a number.
+     */
+    private String ownerRecipient(Member member) {
+        Gym gym = member.getGym();
+        if (gym == null) {
+            return null;
+        }
+
+        String ownerPhone = ownerRepository.findByGymId(gym.getId()).stream()
+                .filter(o -> o.getIsActive() == null || o.getIsActive())
+                .map(Owner::getPhoneNumber)
+                .filter(number -> number != null && !number.isBlank())
+                .findFirst()
+                .orElse(null);
+
+        return ownerPhone != null ? ownerPhone : gym.getPhoneNumber();
     }
 
     /** Backwards-compatible overload: the member-facing reminder. */
@@ -212,7 +244,7 @@ public class WhatsAppService {
     /** Send to a member, logging against their record. */
     public WhatsAppMessageLog sendMessage(Member member, String message, WhatsAppMessageLog.MessageType messageType) {
         if (member == null) {
-            return logFailure(null, message, messageType, "No member supplied");
+            return logFailure(null, null, message, messageType, "No member supplied");
         }
         return sendMessageTo(member.getPhoneNumber(), message, messageType, member, null);
     }
@@ -220,11 +252,19 @@ public class WhatsAppService {
     /**
      * Send to a bare phone number with no member attached — used by the
      * webhook command replies, which answer whoever messaged the gym's
-     * WhatsApp number and may not be a member at all.
+     * WhatsApp number and may not be a member at all. The caller passes the
+     * gym because there is no member to derive it from.
      */
     public WhatsAppMessageLog sendMessage(String phoneNumber, String message,
                                           WhatsAppMessageLog.MessageType messageType) {
-        return sendMessageTo(phoneNumber, message, messageType, null, null);
+        return sendMessage(phoneNumber, message, messageType, null);
+    }
+
+    /** As above, attributed to a gym so the log row can be scoped (V13). */
+    public WhatsAppMessageLog sendMessage(String phoneNumber, String message,
+                                          WhatsAppMessageLog.MessageType messageType,
+                                          UUID gymId) {
+        return sendMessageTo(phoneNumber, message, messageType, null, null, gymId);
     }
 
     public WhatsAppMessageLog sendMessageTo(String phoneNumber, String message,
@@ -240,17 +280,31 @@ public class WhatsAppService {
      *
      * @param marker optional tag folded into metadata so callers can recognise
      *               their own message later (the expiry sweep dedupes on it)
+     * @param gymId  which gym the row belongs to; taken from the member when
+     *               the caller passes none
      */
     public WhatsAppMessageLog sendMessageTo(String phoneNumber, String message,
                                             WhatsAppMessageLog.MessageType messageType,
                                             Member member,
                                             String marker) {
-        if (phoneNumber == null || phoneNumber.isBlank()) {
-            return logFailure(member, message, messageType, "Recipient has no phone number");
+        UUID gymId = member != null && member.getGym() != null ? member.getGym().getId() : null;
+        return sendMessageTo(phoneNumber, message, messageType, member, marker, gymId);
+    }
+
+    public WhatsAppMessageLog sendMessageTo(String phoneNumber, String message,
+                                            WhatsAppMessageLog.MessageType messageType,
+                                            Member member,
+                                            String marker,
+                                            UUID gymId) {
+        if (gymId == null && member != null && member.getGym() != null) {
+            gymId = member.getGym().getId();
         }
 
-        WhatsAppProvider provider = providerFactory.resolve(member != null && member.getGym() != null
-                ? member.getGym().getId() : null);
+        if (phoneNumber == null || phoneNumber.isBlank()) {
+            return logFailure(member, gymId, message, messageType, "Recipient has no phone number");
+        }
+
+        WhatsAppProvider provider = providerFactory.resolve(gymId);
 
         try {
             String providerMessageId = provider.send(phoneNumber, message);
@@ -266,6 +320,7 @@ public class WhatsAppService {
 
             WhatsAppMessageLog.WhatsAppMessageLogBuilder builder = WhatsAppMessageLog.builder()
                     .member(member)
+                    .gymId(gymId)
                     // The deep-link driver's "id" IS the whole wa.me URL, and
                     // message_id is varchar(255): URL-encoded, a welcome with
                     // a gym name, plan and amount blows past it and the insert
@@ -293,13 +348,13 @@ public class WhatsAppService {
 
         } catch (WhatsAppSendException e) {
             log.warn("WhatsApp send to {} via {} failed: {}", phoneNumber, provider.id(), e.getMessage());
-            return logFailure(member, message, messageType,
+            return logFailure(member, gymId, message, messageType,
                     "[" + provider.id() + "] " + e.getMessage());
         } catch (Exception e) {
             // Unexpected failure (bad number format, DB hiccup) — still log it
             // rather than letting it bubble into the business operation.
             log.error("Unexpected WhatsApp failure for {}", phoneNumber, e);
-            return logFailure(member, message, messageType, e.getMessage());
+            return logFailure(member, gymId, message, messageType, e.getMessage());
         }
     }
 
@@ -315,31 +370,54 @@ public class WhatsAppService {
         return logEntry.getErrorMessage().substring(MANUAL_SEND_PREFIX.length());
     }
 
-    private WhatsAppMessageLog logFailure(Member member, String message,
+    private WhatsAppMessageLog logFailure(Member member, UUID gymId, String message,
                                           WhatsAppMessageLog.MessageType messageType, String error) {
+        return logFailure(member, gymId,
+                member != null && member.getPhoneNumber() != null
+                        ? member.getPhoneNumber() : "unknown",
+                message, messageType, error, null);
+    }
+
+    /**
+     * The owner alert nobody could be sent to. Recorded with "unknown" as the
+     * recipient — putting the member's own number there would read like a
+     * message that went to them — and carrying the sweep's marker so the
+     * next run recognises it rather than logging the same failure again.
+     */
+    private WhatsAppMessageLog logSkippedOwnerAlert(Member member, String message,
+                                                    WhatsAppMessageLog.MessageType messageType,
+                                                    String marker) {
+        return logFailure(member,
+                member != null && member.getGym() != null ? member.getGym().getId() : null,
+                "unknown", message, messageType,
+                "No owner or gym phone on file for this gym", marker);
+    }
+
+    private WhatsAppMessageLog logFailure(Member member, UUID gymId, String recipientPhone,
+                                          String message, WhatsAppMessageLog.MessageType messageType,
+                                          String error, String marker) {
+        if (gymId == null && member != null && member.getGym() != null) {
+            gymId = member.getGym().getId();
+        }
         return messageLogRepository.save(WhatsAppMessageLog.builder()
                 .member(member)
+                .gymId(gymId)
                 .messageId("none")
-                .recipientPhone(member != null ? member.getPhoneNumber() : "unknown")
+                .recipientPhone(recipientPhone)
                 .messageType(messageType)
                 .content(message)
                 .status(WhatsAppMessageLog.MessageStatus.FAILED)
                 .errorMessage(error)
+                .metadata(marker)
                 .createdAt(LocalDateTime.now())
                 .build());
-    }
-
-    public boolean isOwnerWhatsAppNumber(String phoneNumber) {
-        return ownerWhatsAppNumber != null
-                && MetaWhatsAppProvider.normalize(ownerWhatsAppNumber)
-                        .equals(MetaWhatsAppProvider.normalize(phoneNumber));
     }
 
     /** Convenience for callers that only have an id. */
     public WhatsAppMessageLog sendWelcomeMessage(UUID memberId) {
         return memberRepository.findById(memberId)
                 .map(this::sendWelcomeMessage)
-                .orElseGet(() -> logFailure(null, "", WhatsAppMessageLog.MessageType.WELCOME,
+                .orElseGet(() -> logFailure(null, null, "", WhatsAppMessageLog.MessageType.WELCOME,
                         "Member " + memberId + " not found"));
     }
 }

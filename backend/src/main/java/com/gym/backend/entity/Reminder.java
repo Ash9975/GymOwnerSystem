@@ -29,6 +29,10 @@ public class Reminder {
     @JoinColumn(name = "member_id")
     private Member member;
 
+    /** Which gym this reminder belongs to (V13), derived from the member. */
+    @Column(name = "gym_id")
+    private UUID gymId;
+
     @Column(name = "reminder_type", nullable = false)
     @Enumerated(EnumType.STRING)
     private ReminderType reminderType;

@@ -9,7 +9,9 @@ import org.springframework.stereotype.Service;
 import java.util.UUID;
 
 /**
- * Writes the paper trail: who did what, to which row, when.
+ * Writes the paper trail: who did what, to which row, when — and which gym
+ * it happened to (V13), so a future read path can be scoped instead of
+ * starting from "the newest 50 rows in the table".
  *
  * <p>Deliberately best-effort. An audit write must never take down the thing
  * being audited — a member's payment failing because the audit table was
@@ -26,12 +28,25 @@ public class AuditLogService {
     /** Record an action against an entity, attributed to a user or SYSTEM. */
     public void record(String action, String entityType, Object entityId,
                        String details, String recordedBy) {
-        record(action, entityType, entityId, details, recordedBy, null, null);
+        record(action, entityType, entityId, details, recordedBy, null, null, null);
+    }
+
+    /** As above, with the request's ip and user agent. */
+    public void record(String action, String entityType, Object entityId,
+                       String details, String recordedBy,
+                       String ipAddress, String userAgent) {
+        record(action, entityType, entityId, details, recordedBy, ipAddress, userAgent, null);
+    }
+
+    /** As above, attributed to a gym. */
+    public void record(String action, String entityType, Object entityId,
+                       String details, String recordedBy, UUID gymId) {
+        record(action, entityType, entityId, details, recordedBy, null, null, gymId);
     }
 
     public void record(String action, String entityType, Object entityId,
                        String details, String recordedBy,
-                       String ipAddress, String userAgent) {
+                       String ipAddress, String userAgent, UUID gymId) {
         try {
             auditLogRepository.save(AuditLog.builder()
                     .action(action)
@@ -41,6 +56,7 @@ public class AuditLogService {
                     .recordedBy(recordedBy != null ? recordedBy : "SYSTEM")
                     .ipAddress(ipAddress)
                     .userAgent(userAgent)
+                    .gymId(gymId)
                     .build());
         } catch (Exception e) {
             log.warn("Could not write audit log for {} {}: {}",
@@ -50,6 +66,12 @@ public class AuditLogService {
 
     /** Convenience for the common "something happened to this member" case. */
     public void recordMember(String action, UUID memberId, String details, String recordedBy) {
-        record(action, "MEMBER", memberId, details, recordedBy);
+        record(action, "MEMBER", memberId, details, recordedBy, (UUID) null);
+    }
+
+    /** As above, attributed to the member's gym. */
+    public void recordMember(String action, UUID memberId, String details,
+                             String recordedBy, UUID gymId) {
+        record(action, "MEMBER", memberId, details, recordedBy, gymId);
     }
 }

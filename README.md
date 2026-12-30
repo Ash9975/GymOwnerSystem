@@ -120,7 +120,8 @@ Design rules the whole system follows:
   this."`
 - ✅ Live tiles: collected today, revenue this month, expiring this week,
   active members, pending fees, new this month — "today" and the
-  expiring window computed in Asia/Kolkata, not the server's zone
+  expiring window computed in the gym's own timezone (default
+  Asia/Kolkata), not the server's zone
 - ✅ PIN management in Settings: set the first PIN from a password
   session, change it with the current PIN; every PIN action audited
   (never the PIN)
@@ -130,7 +131,9 @@ Design rules the whole system follows:
 - ✅ Owner authentication with JWT
 - ✅ Member and membership plan management
 - ✅ Payment tracking (cash & online)
-- ✅ Flyway migrations, single-owner model enforced at the database level
+- ✅ Flyway migrations; per-gym tenancy enforced at the database level
+  (`V10`–`V15`: one owner row no longer blocked, every row owns a gym,
+  `gym_settings` keys unique per gym, log tables carry `gym_id`)
 
 ## WhatsApp Commands
 
@@ -148,9 +151,13 @@ stranger learns nothing by probing the line.
 
 Notes:
 
-- The sender is matched against `owners.phone_number` (country-code
-  insensitive) with `OWNER_WHATSAPP_NUMBER` as the fallback for a
-  single-owner install.
+- The sender is matched against `owners.phone_number` only (country-code
+  insensitive); there is no configured-number fallback, so the same text
+  from the same number resolves to one owner in a multi-gym install. It
+  identifies the *sender* only — it is never a recipient: every reply and
+  every expiry alert is addressed from the row it belongs to (the member's
+  own gym, its owner's own number), so one gym's member details can never
+  reach another gym's owner.
 - A failed command replies with an error sentence and records nothing; the
   webhook still returns `200` so Meta does not redeliver.
 
@@ -217,11 +224,14 @@ $env:DB_URL      = "jdbc:postgresql://localhost:5432/gym_db"
 $env:DB_USERNAME = "postgres"
 $env:DB_PASSWORD = "<your-database-password>"
 $env:JWT_SECRET  = "<random-string-of-at-least-32-characters>"
+$env:QR_SIGNING_SECRET = "<long-random-string-signing-the-printed-QR>"
 ```
 
 All supported variables are documented in `backend/.env.example`.
 Optional integrations (WhatsApp, Razorpay) fall back to empty strings if
-not set — messages are then logged as `QUEUED` instead of sent.
+not set — messages are then logged as `QUEUED` instead of sent. The one
+exception is `QR_SIGNING_SECRET`: without it no join link is generated and
+none is accepted, because a link anyone could forge is worse than no link.
 
 #### 3. Build and run
 
@@ -244,12 +254,18 @@ java -jar target/gym-owner-system-1.0.0.jar
 > the variables in your shell (as above), set them in your IDE run
 > configuration, or use your deployment platform's environment settings.
 
-#### Owner account (single-owner setup)
+#### Owner account (one gym per login)
 
-This is a **single-gym, single-owner** application: exactly one owner
-account can ever exist (enforced at the database level by a unique index —
-see Flyway migration `V4`). There is **no registration endpoint**, no
-member login, and no way to create additional owners through the API.
+One login belongs to one gym: `owners.email` and `owners.phone_number` stay
+globally unique, so the same person who runs two gyms signs in twice, with
+two addresses. There is **no registration endpoint**, no member login, and
+no way to create additional owners through the API — `OwnerInitializer`
+still creates the first one from the environment.
+
+The database no longer stops a second owner from existing: the
+`uq_owners_single_row` index that made owner #2 impossible was dropped in
+migration `V10`. What is missing is the *flow* that creates one (invite or
+admin-created owner), which is deliberately out of scope until then.
 
 On startup, `OwnerInitializer` runs automatically:
 
@@ -389,7 +405,6 @@ sent, and nothing fails):
 | `WHATSAPP_BUSINESS_ACCOUNT_ID` | Meta business account id | empty |
 | `WHATSAPP_PHONE_NUMBER_ID` | Meta phone number id | empty |
 | `WHATSAPP_ACCESS_TOKEN` | Meta permanent access token | empty |
-| `OWNER_WHATSAPP_NUMBER` | Owner's WhatsApp number in E.164 without `+` (e.g. `919876543210`) — command fallback | empty |
 | `WHATSAPP_APP_SECRET` | Meta app secret — inbound webhook is **refused (403) if unset** | empty |
 | `WHATSAPP_VERIFY_TOKEN` | Token echoed on Meta's GET webhook challenge — **verification fails closed if unset** | empty |
 
@@ -407,6 +422,8 @@ Other:
 |----------|-------------|---------|
 | `APP_TIMEZONE` | Gym timezone | `Asia/Kolkata` |
 | `EXPIRY_ALERT_CRON` | Cron for the membership-expiry sweep (default: hourly, at :17) | `0 17 * * * *` |
+| `PUBLIC_BASE_URL` | Origin the printed registration QR points at | `http://localhost:5173` |
+| `QR_SIGNING_SECRET` | Signs the gym reference inside the printed QR (`/register?gym=<uuid><hmac>`). **Required for the join QR: unset means no link is generated and none is accepted.** Rotating it invalidates every printed code | empty |
 | `SPRING_PROFILES_ACTIVE` | Spring profile | `dev` |
 
 > Never commit real credentials. Set `DB_PASSWORD`, `JWT_SECRET` and

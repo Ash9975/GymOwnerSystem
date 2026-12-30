@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import { Check, ArrowRight, Loader2, Phone, User, Mail, XCircle, RefreshCw } from 'lucide-react';
-import api from '@/services/api';
-import type { MembershipPlan } from '@/types';
-import { Shell } from '@/components/Shell';
-import { openCheckout, type RazorpayOrder, type CheckoutResult } from '@/lib/razorpayCheckout';
+import api from '../services/api';
+import type { MembershipPlan } from '../types';
+import { Shell } from '../components/Shell';
+import { openCheckout, type RazorpayOrder, type CheckoutResult } from '../lib/razorpayCheckout';
 
 /** What the join form's POST /public/register answers with. */
 interface RegisterResponse {

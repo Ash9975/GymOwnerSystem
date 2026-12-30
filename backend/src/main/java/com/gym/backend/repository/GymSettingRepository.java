@@ -19,19 +19,23 @@ public interface GymSettingRepository extends JpaRepository<GymSetting, UUID> {
     List<GymSetting> findByGymId(UUID gymId);
 
     /**
-     * Upsert a single setting.
+     * Insert a setting, or take over the row that already has this key.
      *
-     * Kept as a query rather than read-then-save so two concurrent saves can't
-     * race into a duplicate (gym_settings has no unique constraint on
-     * gym_id + setting_key, so the DB won't stop us either).
+     * V12 made (gym_id, setting_key) unique, so the conflict target is known
+     * and the loser's value is overwritten rather than dropped: the save the
+     * owner just pressed is the one that sticks, and no duplicate row is left
+     * behind for a later read to pick arbitrarily.
      */
-    @Modifying
+    @Modifying(clearAutomatically = true)
     @Query(value = """
             INSERT INTO gym_settings (id, gym_id, setting_key, setting_value, description, created_at, updated_at)
             VALUES (gen_random_uuid(), :gymId, :key, :value, :description, now(), now())
-            ON CONFLICT DO NOTHING
+            ON CONFLICT (gym_id, setting_key) DO UPDATE
+               SET setting_value = EXCLUDED.setting_value,
+                   description = EXCLUDED.description,
+                   updated_at = now()
             """, nativeQuery = true)
-    void insertIgnore(@Param("gymId") UUID gymId,
+    void upsert(@Param("gymId") UUID gymId,
                       @Param("key") String key,
                       @Param("value") String value,
                       @Param("description") String description);

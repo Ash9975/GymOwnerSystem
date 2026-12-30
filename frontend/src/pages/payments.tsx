@@ -1,10 +1,10 @@
 import React from 'react';
-import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
-import { paymentAPI } from '@/services/api';
-import { formatCurrency, formatDate } from '@/lib/utils';
-import type { Payment } from '@/types';
+import { paymentAPI } from '../services/api';
+import { formatCurrency, formatDate } from '../lib/utils';
+import type { Payment } from '../types';
 
 const statusStyles: Record<Payment['paymentStatus'], string> = {
   COMPLETED: 'bg-electric/15 text-electric',

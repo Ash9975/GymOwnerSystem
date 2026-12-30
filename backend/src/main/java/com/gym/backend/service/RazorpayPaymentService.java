@@ -162,7 +162,8 @@ public class RazorpayPaymentService {
             log.error("Payment {} captured for member {} but not recorded: {}",
                     paymentId, member.getId(), e.getMessage());
             auditLogService.recordMember("WEBHOOK_RENEWAL_FAILED", member.getId(),
-                    "Payment " + paymentId + " captured but not recorded: " + e.getMessage(), "RAZORPAY");
+                    "Payment " + paymentId + " captured but not recorded: " + e.getMessage(), "RAZORPAY",
+                    member.getGym() != null ? member.getGym().getId() : null);
             return new WebhookResult(200, "Recorded for review: " + e.getMessage());
         }
 
@@ -193,7 +194,8 @@ public class RazorpayPaymentService {
             log.error("Payment {} captured for registration {} but not recorded: {}",
                     paymentId, registration.getId(), e.getMessage());
             auditLogService.record("WEBHOOK_JOIN_PAYMENT_FAILED", "PUBLIC_REGISTRATION_REQUEST",
-                    registration.getId(), "Payment " + paymentId + ": " + e.getMessage(), "RAZORPAY");
+                    registration.getId(), "Payment " + paymentId + ": " + e.getMessage(), "RAZORPAY",
+                    registration.getGym() != null ? registration.getGym().getId() : null);
             return new WebhookResult(200, "Recorded for review: " + e.getMessage());
         }
     }
@@ -236,7 +238,8 @@ public class RazorpayPaymentService {
             row.setPaymentStatus(Payment.PaymentStatus.REFUNDED);
             paymentRepository.save(row);
             auditLogService.record("PAYMENT_REFUNDED", "PAYMENT", row.getId(),
-                    "Refund reported by Razorpay for transaction " + paymentId, "RAZORPAY");
+                    "Refund reported by Razorpay for transaction " + paymentId, "RAZORPAY",
+                    row.getGym() != null ? row.getGym().getId() : null);
             log.info("Payment {} marked as refunded", paymentId);
         }
         return new WebhookResult(200, "Noted");

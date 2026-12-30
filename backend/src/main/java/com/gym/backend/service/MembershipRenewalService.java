@@ -179,7 +179,8 @@ public class MembershipRenewalService {
         auditLogService.recordMember(action, member.getId(),
                 String.format("₹%s via %s, extended to %s (payment %s)",
                         com.gym.backend.util.Money.display(amount), method, newExpiry, payment.getId()),
-                recordedBy);
+                recordedBy,
+                member.getGym() != null ? member.getGym().getId() : null);
 
         // Tell the member they're paid up. Best-effort: the renewal itself must
         // not fail because WhatsApp did.

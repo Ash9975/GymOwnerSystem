@@ -5,6 +5,7 @@ import com.gym.backend.dto.PublicRegistrationRequestDTO;
 import com.gym.backend.dto.PublicRegistrationResponseDTO;
 import com.gym.backend.entity.PublicRegistrationRequest;
 import com.gym.backend.repository.MembershipPlanRepository;
+import com.gym.backend.service.GymTokenService;
 import com.gym.backend.service.QRRegistrationService;
 import com.gym.backend.security.UserDetailsImpl;
 import jakarta.validation.Valid;
@@ -30,6 +31,7 @@ public class QRRegistrationController {
 
     private final QRRegistrationService qrRegistrationService;
     private final MembershipPlanRepository planRepository;
+    private final GymTokenService gymTokens;
 
     @GetMapping("/code")
     public ResponseEntity<Resource> downloadQRCode(
@@ -55,7 +57,14 @@ public class QRRegistrationController {
     @PostMapping("/register")
     public ResponseEntity<PublicRegistrationResponseDTO> registerMember(
             @Valid @RequestBody PublicRegistrationRequestDTO request,
+            @AuthenticationPrincipal UserDetailsImpl userDetails,
             @RequestHeader(value = "X-Forwarded-For", required = false) String ipAddress) {
+
+        // This endpoint is behind the owner's own login, so the gym is the
+        // caller's — signed here rather than taken from the body, which keeps
+        // one rule for every entry into the public flow: only a signed token
+        // names a gym.
+        request.setGymId(gymTokens.sign(userDetails.getGymId()));
 
         PublicRegistrationResponseDTO result = qrRegistrationService.createRegistrationRequest(
                 request, ipAddress != null ? ipAddress.split(",")[0].trim() : "unknown"
