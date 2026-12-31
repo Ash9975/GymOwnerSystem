@@ -70,8 +70,16 @@ Design rules the whole system follows:
   nothing fails — local development needs no credentials.
 - **Webhooks fail closed.** Missing secret = refused request, never
   "accept and hope". Signatures are HMAC-SHA256 over the raw body.
-- **Secrets come from the environment.** Nothing sensitive is hardcoded or
+- **Credentials are encrypted at rest.** Per-gym secrets (Razorpay key
+  secret and webhook secret, per-gym WhatsApp tokens) are stored in
+  `gym_settings` as AES-256-GCM ciphertext under `CREDENTIALS_MASTER_KEY`
+  and are decrypted only where they are used — never in a settings response.
+  A missing or wrong key fails closed with a clear error instead of falling
+  back to plaintext or to the environment. Nothing sensitive is hardcoded or
   committed; see `backend/.env.example`.
+- **Accounts are invite-only.** There is no public signup: the platform
+  admin creates a gym and its owner in one step, and the owner activates the
+  account from a one-time setup link (hashed token, 7-day expiry, single use).
 
 ## Features
 
@@ -232,6 +240,9 @@ Optional integrations (WhatsApp, Razorpay) fall back to empty strings if
 not set — messages are then logged as `QUEUED` instead of sent. The one
 exception is `QR_SIGNING_SECRET`: without it no join link is generated and
 none is accepted, because a link anyone could forge is worse than no link.
+`CREDENTIALS_MASTER_KEY` is the other one worth setting before real
+credentials exist: without it a stored (encrypted) credential cannot be
+read, and using it fails closed with an error naming the variable.
 
 #### 3. Build and run
 
@@ -258,14 +269,16 @@ java -jar target/gym-owner-system-1.0.0.jar
 
 One login belongs to one gym: `owners.email` and `owners.phone_number` stay
 globally unique, so the same person who runs two gyms signs in twice, with
-two addresses. There is **no registration endpoint**, no member login, and
-no way to create additional owners through the API — `OwnerInitializer`
-still creates the first one from the environment.
+two addresses. There is **no registration endpoint** and no member login.
 
-The database no longer stops a second owner from existing: the
-`uq_owners_single_row` index that made owner #2 impossible was dropped in
-migration `V10`. What is missing is the *flow* that creates one (invite or
-admin-created owner), which is deliberately out of scope until then.
+Onboarding is **invite-only**: a platform admin creates a gym and its owner
+in one step from the **Invite gym owners** screen (or `POST /api/admin/invites`),
+which hands back a one-time setup link. The owner opens the link, chooses a
+password, and the account becomes active. Only the platform admin can create,
+list or revoke invites — a PIN session or a non-admin owner gets a `403`.
+The first owner of a fresh install is bootstrapped as the platform admin by
+migration `V16`, and `OwnerInitializer` still creates that first owner from
+the environment when the `owners` table is empty.
 
 On startup, `OwnerInitializer` runs automatically:
 
@@ -408,13 +421,29 @@ sent, and nothing fails):
 | `WHATSAPP_APP_SECRET` | Meta app secret — inbound webhook is **refused (403) if unset** | empty |
 | `WHATSAPP_VERIFY_TOKEN` | Token echoed on Meta's GET webhook challenge — **verification fails closed if unset** | empty |
 
-Razorpay (all optional — the join/renew checkout is disabled until set):
+> **The shared sender.** The Meta credentials above are the *intended sender
+> for every gym on this deployment* — the default a gym with no token of its
+> own uses. A gym may override them with a token pasted on its own Settings
+> screen; that per-gym token is stored **encrypted** (`CREDENTIALS_MASTER_KEY`)
+> and wins over the shared sender for that gym alone. If the stored token
+> cannot be decrypted, the send fails closed rather than falling back to the
+> shared account.
+
+Razorpay (all optional — the join/renew checkout is disabled until each gym
+configures **its own** keys):
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `RAZORPAY_API_KEY` | Razorpay key id (server-side) | empty |
-| `RAZORPAY_API_SECRET` | Razorpay key secret (server-side, never sent to the browser) | empty |
-| `RAZORPAY_WEBHOOK_SECRET` | Webhook secret — `payment.captured` is **refused (403) if unset** | empty |
+| `RAZORPAY_API_KEY` | Razorpay key id | empty |
+| `RAZORPAY_API_SECRET` | Razorpay key secret | empty |
+| `RAZORPAY_WEBHOOK_SECRET` | Webhook secret | empty |
+
+> **First-run seeding only — not a fallback.** On a fresh install with
+> exactly one gym, these three are copied into that gym's settings once (the
+> secrets encrypted) and the environment is never read again. Every gym after
+> that configures its own keys on the Settings screen, and a gym with no keys
+> reports `configured:false` and takes no money rather than charging into a
+> deployment-wide account. There is no environment fallback at runtime.
 
 Other:
 
@@ -424,6 +453,7 @@ Other:
 | `EXPIRY_ALERT_CRON` | Cron for the membership-expiry sweep (default: hourly, at :17) | `0 17 * * * *` |
 | `PUBLIC_BASE_URL` | Origin the printed registration QR points at | `http://localhost:5173` |
 | `QR_SIGNING_SECRET` | Signs the gym reference inside the printed QR (`/register?gym=<uuid><hmac>`). **Required for the join QR: unset means no link is generated and none is accepted.** Rotating it invalidates every printed code | empty |
+| `CREDENTIALS_MASTER_KEY` | Base64 decoding to exactly 32 bytes (`openssl rand -base64 32`). Encrypts per-gym secrets in `gym_settings` at rest as `enc:v1:<iv>:<ciphertext>`; **unset means encrypted credentials cannot be read and their use fails closed with a clear error** — never a fallback to plaintext or to the environment | empty |
 | `SPRING_PROFILES_ACTIVE` | Spring profile | `dev` |
 
 > Never commit real credentials. Set `DB_PASSWORD`, `JWT_SECRET` and
@@ -450,7 +480,7 @@ means the request is refused, never "accept and hope":
 
 | Endpoint | Caller | Verification |
 |---|---|---|
-| `POST /api/webhooks/razorpay` | Razorpay | `X-Razorpay-Signature` = HMAC-SHA256 of the raw body under the gym's webhook secret (falls back to `RAZORPAY_WEBHOOK_SECRET`). Idempotent by Razorpay's payment id — a replay returns 200 and never extends twice (also enforced by a unique index on `payments.transaction_id`) |
+| `POST /api/webhooks/razorpay` | Razorpay | `X-Razorpay-Signature` = HMAC-SHA256 of the raw body under **that gym's** webhook secret — no environment fallback, so a gym with no secret has no webhook and a foreign gym's secret never verifies. Idempotent by Razorpay's payment id — a replay returns 200 and never extends twice (also enforced by a unique index on `payments.transaction_id`) |
 | `GET/POST /api/webhook/whatsapp` | Meta | GET: echoes `hub.challenge` only when `hub.verify_token` matches `WHATSAPP_VERIFY_TOKEN` (constant-time). POST: `X-Hub-Signature-256` must be the HMAC-SHA256 of the raw body under `WHATSAPP_APP_SECRET`; then the sender must be an owner or the reply is silence |
 
 Point both at your public HTTPS URL (see `docs/API.md` for exact request

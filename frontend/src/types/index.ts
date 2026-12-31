@@ -3,6 +3,14 @@ export interface AuthResponse {
   token: string;
   name: string;
   email: string;
+  /**
+   * True while the owner's gym has never been set up (no plans yet) — the
+   * fresh-off-an-invite account that should land on the setup checklist
+   * instead of an empty dashboard.
+   */
+  setupIncomplete?: boolean;
+  /** Only the platform admin may create, list or revoke invites. */
+  isPlatformAdmin?: boolean;
 }
 
 // Member types

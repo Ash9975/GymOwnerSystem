@@ -41,6 +41,7 @@ public class Owner {
     private String pin;
 
     /** Wrong PIN attempts since the last success — persisted so a restart cannot reset a lockout. */
+    @Builder.Default
     @Column(name = "pin_failed_attempts", nullable = false)
     private Integer pinFailedAttempts = 0;
 
@@ -48,12 +49,39 @@ public class Owner {
     @Column(name = "pin_locked_until")
     private LocalDateTime pinLockedUntil;
 
+    @Builder.Default
     @Column(name = "is_active")
     private Boolean isActive = true;
+
+    /**
+     * Invite-only onboarding: {@link AccountStatus#INVITED} until the
+     * one-time setup link lets the owner choose a password, then ACTIVE.
+     * Login refuses an INVITED account explicitly (V16).
+     */
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "account_status", nullable = false)
+    private AccountStatus accountStatus = AccountStatus.ACTIVE;
+
+    /**
+     * The only account that may create, list or revoke onboarding invites.
+     * The owner that already existed when invite-only onboarding arrived is
+     * bootstrapped as an admin by V16; owners created from an invite are not.
+     */
+    @Builder.Default
+    @Column(name = "is_platform_admin", nullable = false)
+    private Boolean isPlatformAdmin = false;
 
     @ManyToOne
     @JoinColumn(name = "gym_id")
     private Gym gym;
+
+    public enum AccountStatus {
+        /** Created by an invite; cannot sign in until the setup link is used. */
+        INVITED,
+        /** Normal account. */
+        ACTIVE
+    }
 
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)

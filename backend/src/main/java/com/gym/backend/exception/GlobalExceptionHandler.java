@@ -98,6 +98,24 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.FORBIDDEN).body(response);
     }
 
+    /**
+     * A stored credential could not be decrypted: CREDENTIALS_MASTER_KEY is
+     * missing, malformed, or not the key the value was encrypted with. 503
+     * rather than 500 — nothing is broken with the request, this deployment
+     * cannot read the secret right now — and the message says exactly what
+     * to fix. Credential use fails closed; the rest of the app keeps
+     * answering normally.
+     */
+    @ExceptionHandler(CredentialUnavailableException.class)
+    public ResponseEntity<Map<String, Object>> handleCredentialUnavailable(
+            CredentialUnavailableException ex) {
+        log.error("Credential unavailable: {}", ex.getMessage());
+        Map<String, Object> response = new HashMap<>();
+        response.put("error", "Service Unavailable");
+        response.put("message", ex.getMessage());
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(response);
+    }
+
     @ExceptionHandler(AccessDeniedException.class)
     public ResponseEntity<Map<String, Object>> handleAccessDeniedException(AccessDeniedException ex) {
         Map<String, Object> response = new HashMap<>();

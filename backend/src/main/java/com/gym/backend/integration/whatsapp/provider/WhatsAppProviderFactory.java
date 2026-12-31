@@ -2,7 +2,9 @@ package com.gym.backend.integration.whatsapp.provider;
 
 import com.gym.backend.dto.WhatsAppProviderInfoDTO;
 import com.gym.backend.dto.WhatsAppSettingsDTO;
+import com.gym.backend.exception.CredentialUnavailableException;
 import com.gym.backend.service.GymSettingService;
+import com.gym.backend.security.CredentialCipher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -15,9 +17,21 @@ import java.util.UUID;
  * Reads the owner's WhatsApp choices out of gym_settings and builds the
  * matching driver.
  *
- * Credentials live in the database rather than application.yml on purpose: the
+ * <p>Credentials live in the database rather than application.yml on purpose: the
  * owner flips drivers and pastes tokens from the phone, without a redeploy.
- * application.yml stays as the fallback for a fresh install.
+ *
+ * <p>Two kinds of credential, deliberately different:
+ * <ul>
+ *   <li>The <b>shared sender</b> — the Meta app credentials in the
+ *       environment — is the intended sender for every gym on this
+ *       deployment. It is read straight from configuration and is what a gym
+ *       with no token of its own falls back to.</li>
+ *   <li>A <b>per-gym override</b> — a token this gym pasted on its own
+ *       settings screen — is stored encrypted and wins over the shared
+ *       sender. Once such a row exists it is decrypted here and nowhere
+ *       else; if the master key is missing or wrong the send fails closed
+ *       rather than quietly dropping back to the shared account.</li>
+ * </ul>
  */
 @Service
 @RequiredArgsConstructor
@@ -33,6 +47,7 @@ public class WhatsAppProviderFactory {
     public static final String KEY_TWILIO_FROM = "whatsapp_twilio_from_number";
 
     private final GymSettingService gymSettings;
+    private final CredentialCipher cipher;
 
     @Value("${app.whatsapp.api-url:https://graph.facebook.com/v19.0}")
     private String defaultApiUrl;
@@ -115,11 +130,16 @@ public class WhatsAppProviderFactory {
             case MetaWhatsAppProvider.ID -> new MetaWhatsAppProvider(
                     defaultApiUrl,
                     orDefault(readSetting(gymId, KEY_META_PHONE_ID, null), defaultPhoneNumberId),
-                    orDefault(readSetting(gymId, KEY_META_TOKEN, null), defaultAccessToken)
+                    // Per-gym token when this gym has one, the shared sender
+                    // when it does not. secretSetting() decrypts the stored
+                    // row and fails closed on a bad key, so a gym that did
+                    // configure its own token can never be silently routed
+                    // through the shared account instead.
+                    orDefault(secretSetting(gymId, KEY_META_TOKEN), defaultAccessToken)
             );
             case TwilioWhatsAppProvider.ID -> new TwilioWhatsAppProvider(
                     readSetting(gymId, KEY_TWILIO_SID, ""),
-                    readSetting(gymId, KEY_TWILIO_TOKEN, ""),
+                    orDefault(secretSetting(gymId, KEY_TWILIO_TOKEN), ""),
                     readSetting(gymId, KEY_TWILIO_FROM, "")
             );
             default -> new WaLinkProvider();
@@ -128,6 +148,34 @@ public class WhatsAppProviderFactory {
 
     public String readSetting(UUID gymId, String key, String fallback) {
         return gymSettings.read(gymId, key, fallback);
+    }
+
+    /**
+     * A stored credential, decrypted. Null when the gym has no row of its
+     * own (so the caller can fall back to the shared sender); a hard error
+     * when it has one that cannot be read.
+     */
+    private String secretSetting(UUID gymId, String key) {
+        String stored = gymSettings.read(gymId, key, null);
+        if (stored == null || stored.isBlank()) {
+            return null;
+        }
+        return cipher.decrypt(stored);
+    }
+
+    /**
+     * How a stored credential looks on the settings screen: first four and
+     * last four of the plaintext when it can be decrypted, plain bullets
+     * when it cannot, and the masked shared-sender token when this gym has
+     * no token of its own. Never throws — the display path stays up while
+     * the credential itself fails closed at the point of use.
+     */
+    private String maskedSetting(UUID gymId, String key, String sharedSenderFallback) {
+        String stored = gymSettings.read(gymId, key, null);
+        if (stored == null || stored.isBlank()) {
+            return mask(sharedSenderFallback);
+        }
+        return cipher.maskForDisplay(stored);
     }
 
     /**
@@ -157,18 +205,33 @@ public class WhatsAppProviderFactory {
     public WhatsAppSettingsDTO describe(UUID gymId) {
         // Report the driver the owner actually picked and whether *it* can
         // send — not the fallback resolve() would silently substitute.
-        WhatsAppProvider selected = buildProvider(
-                gymId, readSetting(gymId, KEY_PROVIDER, WaLinkProvider.ID));
+        String choice = readSetting(gymId, KEY_PROVIDER, WaLinkProvider.ID);
+        String selectedId;
+        boolean configured;
+        try {
+            WhatsAppProvider selected = buildProvider(gymId, choice);
+            selectedId = selected.id();
+            configured = selected.isConfigured();
+        } catch (CredentialUnavailableException e) {
+            // The gym's own token is stored but unreadable (master key
+            // missing or wrong). The settings screen must still render —
+            // showing the driver as selected but NOT configured — while
+            // every actual send of that token fails closed.
+            log.error("Cannot read gym {}'s stored WhatsApp credential: {}", gymId, e.getMessage());
+            selectedId = choice == null || choice.isBlank()
+                    ? WaLinkProvider.ID : choice.toUpperCase();
+            configured = false;
+        }
 
         return WhatsAppSettingsDTO.builder()
-                .selected(selected.id())
-                .configured(selected.isConfigured())
+                .selected(selectedId)
+                .configured(configured)
                 .providers(availableProviders())
-                .metaAccessToken(mask(readSetting(gymId, KEY_META_TOKEN, defaultAccessToken)))
+                .metaAccessToken(maskedSetting(gymId, KEY_META_TOKEN, defaultAccessToken))
                 .metaPhoneNumberId(readSetting(gymId, KEY_META_PHONE_ID, defaultPhoneNumberId))
                 .metaBusinessAccountId(readSetting(gymId, KEY_META_BUSINESS_ID, defaultBusinessAccountId))
                 .twilioAccountSid(mask(readSetting(gymId, KEY_TWILIO_SID, "")))
-                .twilioAuthToken(mask(readSetting(gymId, KEY_TWILIO_TOKEN, "")))
+                .twilioAuthToken(maskedSetting(gymId, KEY_TWILIO_TOKEN, ""))
                 .twilioFromNumber(readSetting(gymId, KEY_TWILIO_FROM, ""))
                 .build();
     }

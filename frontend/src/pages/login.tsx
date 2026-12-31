@@ -40,8 +40,11 @@ export const LoginPage: React.FC = () => {
   const onSubmit = async (data: LoginFormData) => {
     setFormError(null);
     try {
-      await login(data);
-      navigate('/');
+      const response = await login(data);
+      // A gym straight off an invite has no plans yet — send its owner to
+      // the checklist instead of an empty dashboard. Established gyms go
+      // where they always have.
+      navigate(response.data.setupIncomplete ? '/setup' : '/');
     } catch (err: any) {
       setFormError(err.response?.data?.message || 'Invalid email or password');
     }

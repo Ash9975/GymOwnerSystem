@@ -8,6 +8,7 @@ import com.gym.backend.dto.PinSetRequest;
 import com.gym.backend.entity.Owner;
 import com.gym.backend.exception.BadRequestException;
 import com.gym.backend.exception.ResourceNotFoundException;
+import com.gym.backend.repository.MembershipPlanRepository;
 import com.gym.backend.repository.OwnerRepository;
 import com.gym.backend.security.JwtTokenProvider;
 import com.gym.backend.security.UserDetailsImpl;
@@ -55,6 +56,7 @@ public class OwnerService {
             "Too many wrong PINs. Wait 10 minutes, or sign in with your email and password.";
 
     private final OwnerRepository ownerRepository;
+    private final MembershipPlanRepository planRepository;
     private final JwtTokenProvider jwtTokenProvider;
     private final AuthenticationManager authenticationManager;
     private final PasswordEncoder passwordEncoder;
@@ -78,6 +80,15 @@ public class OwnerService {
         Owner owner = ownerRepository.findById(ownerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Owner", "id", ownerId));
 
+        // Invite-only onboarding: an invited account has a password nobody
+        // knows, and this gate says so explicitly even if the hash somehow
+        // leaked — the account stays shut until the setup link is used.
+        if (owner.getAccountStatus() == Owner.AccountStatus.INVITED) {
+            throw new BadRequestException(
+                    "This account has not been set up yet. Open the one-time setup link you were sent "
+                            + "to choose a password.");
+        }
+
         // Proving the password also clears that owner's PIN lockout: the
         // lock exists to slow PIN guessing, and the password session is a
         // strictly stronger proof of the same person.
@@ -89,14 +100,7 @@ public class OwnerService {
 
         String token = jwtTokenProvider.createToken(ownerId);
 
-        return AuthResponse.builder()
-                .token(token)
-                .ownerId(owner.getId())
-                .name(owner.getName())
-                .email(owner.getEmail())
-                .phoneNumber(owner.getPhoneNumber())
-                .expiresAt(System.currentTimeMillis() + 86400000L)
-                .build();
+        return session(owner, token, jwtTokenProvider.getValidityMs(JwtTokenProvider.AUTH_METHOD_PASSWORD));
     }
 
     public boolean isTokenValid(String token) {
@@ -111,12 +115,37 @@ public class OwnerService {
         Owner owner = ownerRepository.findById(ownerId)
                 .orElseThrow(() -> new ResourceNotFoundException("Owner", "id", ownerId));
 
+        return session(owner, null, null);
+    }
+
+    /**
+     * Everything every sign-in path puts in its answer: who signed in, the
+     * session, whether they may manage invites, and whether their gym still
+     * needs its setup checklist. Built in one place so password login, PIN
+     * login and the invite accept screen can never drift apart.
+     */
+    private AuthResponse session(Owner owner, String token, Long expiresAt) {
         return AuthResponse.builder()
+                .token(token)
                 .ownerId(owner.getId())
                 .name(owner.getName())
                 .email(owner.getEmail())
                 .phoneNumber(owner.getPhoneNumber())
+                .expiresAt(expiresAt)
+                .isPlatformAdmin(Boolean.TRUE.equals(owner.getIsPlatformAdmin()))
+                .setupIncomplete(setupIncomplete(owner))
                 .build();
+    }
+
+    /**
+     * True while the owner's gym has no plans at all — the state a gym is in
+     * the moment its invite is accepted, and the reason the sign-in screen
+     * sends a brand-new owner to the setup checklist instead of an empty
+     * dashboard. A gym that has ever had a plan is left alone, so existing
+     * installs keep landing where they always did.
+     */
+    private boolean setupIncomplete(Owner owner) {
+        return owner.getGym() != null && planRepository.countByGymId(owner.getGym().getId()) == 0;
     }
 
     public void logout(UUID ownerId) {
@@ -209,14 +238,7 @@ public class OwnerService {
                 "Dashboard opened with PIN", owner.getId().toString(), gymIdOf(owner));
         log.info("Owner {} opened the dashboard with PIN", owner.getId());
 
-        return AuthResponse.builder()
-                .token(token)
-                .ownerId(owner.getId())
-                .name(owner.getName())
-                .email(owner.getEmail())
-                .phoneNumber(owner.getPhoneNumber())
-                .expiresAt(now + jwtTokenProvider.getValidityMs(JwtTokenProvider.AUTH_METHOD_PIN))
-                .build();
+        return session(owner, token, now + jwtTokenProvider.getValidityMs(JwtTokenProvider.AUTH_METHOD_PIN));
     }
 
     /** Whether this owner has chosen a dashboard PIN yet. */

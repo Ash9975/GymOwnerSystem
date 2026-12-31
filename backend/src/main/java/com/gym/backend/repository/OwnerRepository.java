@@ -15,6 +15,13 @@ public interface OwnerRepository extends JpaRepository<Owner, UUID> {
     Optional<Owner> findByEmail(String email);
 
     /**
+     * The WhatsApp number on an account. Also globally unique: an invite for
+     * a number that already belongs to someone is rejected rather than
+     * quietly pointing two gyms at one phone.
+     */
+    Optional<Owner> findByPhoneNumber(String phoneNumber);
+
+    /**
      * Every owner of one gym. Used to address a gym's own WhatsApp: the
      * expiry alert goes to this gym's owner, never to a number read from
      * configuration.

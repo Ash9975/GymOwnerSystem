@@ -4,6 +4,7 @@ import com.gym.backend.entity.Gym;
 import com.gym.backend.entity.Member;
 import com.gym.backend.entity.Owner;
 import com.gym.backend.entity.WhatsAppMessageLog;
+import com.gym.backend.exception.CredentialUnavailableException;
 import com.gym.backend.integration.whatsapp.provider.WhatsAppProvider;
 import com.gym.backend.integration.whatsapp.provider.WhatsAppProviderFactory;
 import com.gym.backend.integration.whatsapp.provider.WhatsAppSendException;
@@ -304,7 +305,18 @@ public class WhatsAppService {
             return logFailure(member, gymId, message, messageType, "Recipient has no phone number");
         }
 
-        WhatsAppProvider provider = providerFactory.resolve(gymId);
+        WhatsAppProvider provider;
+        try {
+            provider = providerFactory.resolve(gymId);
+        } catch (CredentialUnavailableException e) {
+            // The gym's own token is stored encrypted and this deployment
+            // cannot read it. Fail closed — no message is quietly handed to
+            // the shared sender or another gym's account — and record why,
+            // so the sweep keeps running instead of dying on the first row.
+            log.error("WhatsApp send refused for gym {}: {}", gymId, e.getMessage());
+            return logFailure(member, gymId, message, messageType,
+                    "WhatsApp credential unavailable: " + e.getMessage());
+        }
 
         try {
             String providerMessageId = provider.send(phoneNumber, message);

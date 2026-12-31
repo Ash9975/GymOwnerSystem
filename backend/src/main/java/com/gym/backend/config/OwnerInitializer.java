@@ -9,6 +9,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
+import org.springframework.core.annotation.Order;
+import org.springframework.core.Ordered;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,6 +38,9 @@ import org.springframework.transaction.annotation.Transactional;
 @Component
 @RequiredArgsConstructor
 @Slf4j
+// First of the startup runners: the account and gym have to exist before
+// anything that seeds per-gym settings looks at how many gyms there are.
+@Order(Ordered.HIGHEST_PRECEDENCE)
 public class OwnerInitializer implements ApplicationRunner {
 
     private static final int MIN_PASSWORD_LENGTH = 8;
@@ -92,6 +97,10 @@ public class OwnerInitializer implements ApplicationRunner {
                 .email(ownerEmail.trim())
                 .password(passwordEncoder.encode(ownerPassword))
                 .gym(gym)
+                // The first account of a fresh install is the one that hands
+                // out invites to every gym that follows it.
+                .isPlatformAdmin(true)
+                .accountStatus(Owner.AccountStatus.ACTIVE)
                 .build());
 
         log.info("Owner setup: created initial owner account '{}' for gym '{}' "

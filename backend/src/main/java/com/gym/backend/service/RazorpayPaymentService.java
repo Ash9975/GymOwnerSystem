@@ -4,6 +4,7 @@ import com.gym.backend.entity.Member;
 import com.gym.backend.entity.Payment;
 import com.gym.backend.entity.PublicRegistrationRequest;
 import com.gym.backend.exception.BadRequestException;
+import com.gym.backend.exception.CredentialUnavailableException;
 import com.gym.backend.repository.MemberRepository;
 import com.gym.backend.repository.PaymentRepository;
 import com.gym.backend.repository.PublicRegistrationRequestRepository;
@@ -88,8 +89,16 @@ public class RazorpayPaymentService {
         String orderId = payment != null ? text(payment, "order_id") : null;
 
         // Picking which secret to verify with — not yet believing a word of
-        // the payload.
-        String secret = settings.webhookSecret(gymIdForOrder(orderId));
+        // the payload. An unreadable secret refuses the delivery instead of
+        // falling back to a plaintext row or a deployment-wide key: a
+        // webhook that half-verified is worse than one Razorpay retries.
+        String secret;
+        try {
+            secret = settings.webhookSecret(gymIdForOrder(orderId));
+        } catch (CredentialUnavailableException e) {
+            log.error("Refusing Razorpay webhook ({}): {}", eventType, e.getMessage());
+            return new WebhookResult(503, "Encryption key unavailable");
+        }
         if (secret.isEmpty()) {
             log.error("Refusing Razorpay webhook ({}): no webhook secret configured. "
                     + "Set RAZORPAY_WEBHOOK_SECRET or the gym's Razorpay settings.", eventType);

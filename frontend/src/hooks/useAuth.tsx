@@ -6,9 +6,15 @@ interface AuthContextType {
   user: AuthResponse | null;
   isAuthenticated: boolean;
   isLoading: boolean;
-  login: (credentials: { email: string; password: string }) => Promise<void>;
+  login: (credentials: { email: string; password: string }) => Promise<{ data: AuthResponse }>;
   /** Signs in with email + dashboard PIN — scoped session, no password typed. */
-  pinLogin: (email: string, pin: string) => Promise<void>;
+  pinLogin: (email: string, pin: string) => Promise<{ data: AuthResponse }>;
+  /**
+   * Adopt a session the server just handed back without a sign-in form —
+   * the invite setup page, which proves the owner by their one-time link
+   * and gets a token as the answer.
+   */
+  establishSession: (response: { data: AuthResponse }) => void;
   logout: () => void;
 }
 
@@ -44,11 +50,15 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const login = async (credentials: { email: string; password: string }) => {
-    establishSession(await authAPI.login(credentials));
+    const response = await authAPI.login(credentials);
+    establishSession(response);
+    return response;
   };
 
   const pinLogin = async (email: string, pin: string) => {
-    establishSession(await authAPI.pinLogin(email, pin));
+    const response = await authAPI.pinLogin(email, pin);
+    establishSession(response);
+    return response;
   };
 
   const logout = () => {
@@ -63,6 +73,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       isLoading,
       login,
       pinLogin,
+      establishSession,
       logout,
     }}>
       {children}

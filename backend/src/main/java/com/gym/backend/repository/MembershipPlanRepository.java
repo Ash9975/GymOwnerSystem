@@ -16,6 +16,9 @@ public interface MembershipPlanRepository extends JpaRepository<MembershipPlan, 
 
     List<MembershipPlan> findByGymId(UUID gymId);
 
+    /** How many plans a gym has at all — 0 is what "never set up yet" means. */
+    long countByGymId(UUID gymId);
+
     @Query("SELECT p FROM MembershipPlan p WHERE p.gym.id = :gymId AND p.name = :name")
     MembershipPlan findByNameAndGymId(@Param("gymId") UUID gymId, @Param("name") String name);
 }

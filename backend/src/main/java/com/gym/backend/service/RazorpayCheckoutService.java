@@ -30,9 +30,10 @@ import java.util.UUID;
  * dependency tree is a lot of supply chain for `POST /v1/orders`.
  *
  * No keys are configured yet in this deployment — everything here answers
- * "not configured" until the owner pastes them on the Settings screen (or the
- * RAZORPAY_* environment variables are set), which is why the join form asks
- * the API before offering "Pay online" at all.
+ * "not configured" until the owner pastes the gym's own keys on the Settings
+ * screen, which is why the join form asks the API before offering "Pay
+ * online" at all. There is no environment fallback: a gym that has no keys
+ * takes no money, rather than charging into a deployment-wide account.
  */
 @Service
 @RequiredArgsConstructor
@@ -76,6 +77,13 @@ public class RazorpayCheckoutService {
         long paise = amount.multiply(BigDecimal.valueOf(100))
                 .setScale(0, RoundingMode.HALF_UP)
                 .longValueExact();
+
+        // Which key opens the order: with several gyms on one deployment the
+        // only question asked after a failed checkout is "whose account did
+        // that go to?", and the masked id answers it without putting a
+        // credential in the log.
+        log.info("Requesting a Razorpay order for gym {} using key {}",
+                gymId, RazorpaySettingsService.mask(settingsService.keyId(gymId)));
 
         JsonObject body = new JsonObject();
         body.addProperty("amount", paise);

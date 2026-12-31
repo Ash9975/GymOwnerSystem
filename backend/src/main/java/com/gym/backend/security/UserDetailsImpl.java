@@ -23,6 +23,13 @@ public class UserDetailsImpl implements org.springframework.security.core.userde
     private Collection<? extends GrantedAuthority> authorities;
 
     /**
+     * Whether this owner may create, list or revoke onboarding invites.
+     * Read from the owner row on every request, so demoting an admin takes
+     * effect on their next call rather than after their token expires.
+     */
+    private boolean platformAdmin;
+
+    /**
      * How this session signed in ({@code password} or {@code pin}), copied
      * from the JWT's auth_method claim by the authentication filter.
      */
@@ -31,7 +38,8 @@ public class UserDetailsImpl implements org.springframework.security.core.userde
 
     public UserDetailsImpl(UUID id, UUID gymId, String email, String name,
                            String phoneNumber, String password,
-                           Collection<? extends GrantedAuthority> authorities) {
+                           Collection<? extends GrantedAuthority> authorities,
+                           boolean platformAdmin) {
         this.id = id;
         this.gymId = gymId;
         this.email = email;
@@ -39,6 +47,7 @@ public class UserDetailsImpl implements org.springframework.security.core.userde
         this.phoneNumber = phoneNumber;
         this.password = password;
         this.authorities = authorities;
+        this.platformAdmin = platformAdmin;
     }
 
     /**
@@ -50,6 +59,18 @@ public class UserDetailsImpl implements org.springframework.security.core.userde
     public void requirePasswordSession() {
         if (JwtTokenProvider.AUTH_METHOD_PIN.equals(authMethod)) {
             throw new ForbiddenException("Sign in with your password to change this.");
+        }
+    }
+
+    /**
+     * Managing who gets an account at all needs the platform admin flag on
+     * top of a password session — checked after {@link #requirePasswordSession()}
+     * so a PIN token answers 403 for being a PIN token, not for lacking the
+     * flag, and a non-admin owner answers 403 for lacking the flag.
+     */
+    public void requirePlatformAdmin() {
+        if (!platformAdmin) {
+            throw new ForbiddenException("Only the platform admin can manage invites.");
         }
     }
 
@@ -65,7 +86,8 @@ public class UserDetailsImpl implements org.springframework.security.core.userde
                 owner.getName(),
                 owner.getPhoneNumber(),
                 owner.getPassword(),
-                authorities
+                authorities,
+                Boolean.TRUE.equals(owner.getIsPlatformAdmin())
         );
     }
 

@@ -19,6 +19,11 @@ import { RegisterPage } from '@pages/register';
 import { PayPage } from '@pages/pay';
 // Owner screen that prints the code the register page above is reached with.
 import { ScanPage } from '@pages/scan';
+// Public: the one-time link an invited owner opens to choose a password.
+import { ActivatePage } from '@pages/activate';
+// Owner screens: the post-invite setup checklist, and the admin's invite desk.
+import { SetupPage } from '@pages/setup';
+import { InvitesPage } from '@pages/invites';
 
 // Components
 import { MobileSidebar } from '@/components/mobile/sidebar';
@@ -67,6 +72,17 @@ const OwnerShell: React.FC = () => (
           {/* Path kept as /scan so existing links, bookmarks and the PWA
               shortcut keep working; the page itself is "My Gym QR". */}
           <Route path="/scan" element={<ScanPage />} />
+          {/* New-owner checklist: where an accepted invite lands. */}
+          <Route path="/setup" element={<SetupPage />} />
+          {/* Handing out accounts is the platform admin's alone. */}
+          <Route
+            path="/invites"
+            element={
+              <AdminRoute>
+                <InvitesPage />
+              </AdminRoute>
+            }
+          />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </main>
@@ -75,6 +91,21 @@ const OwnerShell: React.FC = () => (
     </div>
   </div>
 );
+
+/**
+ * Platform-admin-only screen. A non-admin owner is sent to the dashboard
+ * rather than shown a 403 page — there is nothing on it for them, and the
+ * API refuses their calls anyway.
+ */
+const AdminRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user, isLoading } = useAuth();
+
+  if (isLoading) {
+    return <LoadingSpinner />;
+  }
+
+  return user?.isPlatformAdmin ? <>{children}</> : <Navigate to="/" replace />;
+};
 
 export const App: React.FC = () => {
   return (
@@ -85,6 +116,8 @@ export const App: React.FC = () => {
       <Route path="/register" element={<RegisterPage />} />
       {/* Member renewal, opened from the expiry reminder's payment link */}
       <Route path="/pay/:token" element={<PayPage />} />
+      {/* Invited owner choosing a password from their one-time link */}
+      <Route path="/activate/:token" element={<ActivatePage />} />
 
       {/* Everything else requires the owner to be signed in */}
       <Route

@@ -33,8 +33,11 @@ public class RazorpaySettingsController {
         var gymId = userDetails.getGymId();
         return ResponseEntity.ok(RazorpaySettingsDTO.builder()
                 .keyId(RazorpaySettingsService.mask(settingsService.keyId(gymId)))
-                .keySecret(RazorpaySettingsService.mask(settingsService.keySecret(gymId)))
-                .webhookSecret(RazorpaySettingsService.mask(settingsService.webhookSecret(gymId)))
+                // Masked by the cipher, not by the raw value: a stored secret
+                // is ciphertext, and showing its first four characters would
+                // put part of the encrypted blob on the screen.
+                .keySecret(settingsService.maskedKeySecret(gymId))
+                .webhookSecret(settingsService.maskedWebhookSecret(gymId))
                 .configured(settingsService.isConfigured(gymId))
                 .build());
     }

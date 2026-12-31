@@ -45,6 +45,14 @@ app:
   # (GymTokenService fails closed). Use a long random value; rotate it and
   # every printed QR must be reprinted.
   qr-signing-secret: ${QR_SIGNING_SECRET:}
+  # Master key for gym_settings credentials at rest: base64 that decodes to
+  # exactly 32 bytes (openssl rand -base64 32). Razorpay key secrets and
+  # per-gym WhatsApp tokens are stored as enc:v1:<iv>:<ciphertext> and are
+  # only decrypted where they are used. No default on purpose: with it
+  # missing, reading an encrypted credential fails closed with a clear error
+  # instead of falling back to plaintext or to the environment.
+  credentials:
+    master-key: ${CREDENTIALS_MASTER_KEY:}
   scheduling:
     # When the membership-expiry WhatsApp sweep runs. Default: hourly, at :17.
     expiry-alert-cron: ${EXPIRY_ALERT_CRON:0 17 * * * *}
@@ -59,6 +67,11 @@ app:
     # Token Meta echoes on the GET webhook challenge (fails closed when unset).
     verify-token: ${WHATSAPP_VERIFY_TOKEN:}
   razorpay:
+    # First-run convenience ONLY, not a fallback: on a fresh install with
+    # exactly one gym these are copied into that gym's settings once (the
+    # secrets encrypted) and the environment is never read again. Every gym
+    # after that configures its own keys on the Settings screen, and a gym
+    # with no keys takes no money rather than charging into a shared account.
     api-key: ${RAZORPAY_API_KEY:}
     api-secret: ${RAZORPAY_API_SECRET:}
     webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
