@@ -13,14 +13,12 @@ import java.util.UUID;
 @Repository
 public interface ReminderRepository extends JpaRepository<Reminder, UUID> {
 
-    List<Reminder> findByStatus(Reminder.ReminderStatus status);
-
+    /**
+     * What the hourly sweep drains. Deliberately not filtered by gym: the
+     * sweep runs on the deployment, not on one gym's behalf, and resolves
+     * each reminder's gym from its member afterwards.
+     */
     @Query("SELECT r FROM Reminder r WHERE r.scheduledTime <= :now AND r.status = 'PENDING'")
     List<Reminder> findDueReminders(@Param("now") LocalDateTime now);
 
-    @Query("SELECT r FROM Reminder r WHERE r.member.id = :memberId AND r.reminderType = :type")
-    List<Reminder> findByMemberIdAndType(@Param("memberId") UUID memberId, @Param("type") Reminder.ReminderType type);
-
-    @Query("SELECT r FROM Reminder r WHERE r.scheduledTime BETWEEN :start AND :end")
-    List<Reminder> findByScheduledTimeBetween(@Param("start") LocalDateTime start, @Param("end") LocalDateTime end);
 }

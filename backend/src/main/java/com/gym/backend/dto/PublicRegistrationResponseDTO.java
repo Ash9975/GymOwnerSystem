@@ -21,12 +21,15 @@ import java.util.UUID;
  *       provider configured, message waiting to be tapped out manually) or
  *       FAILED.</li>
  *   <li>{@link #STATUS_RENEWAL_REQUIRED} — this phone already belongs to a
- *       member of this gym (200). No second member is created; the response
- *       carries the existing membership so the form can prompt a renewal.</li>
+ *       member of this gym (200). No second member is created, and nothing
+ *       about that member is disclosed: the form is public, so a name, an
+ *       expiry date, a plan or an amount in this response would be one
+ *       typed number away from anyone. The generic {@code message} is the
+ *       whole answer; everything else is null.</li>
  * </ul>
  *
- * <p>Never leaks whether a number exists to a stranger beyond that single
- * renewal prompt, and never carries member contact details back out.
+ * <p>Never leaks member details to a stranger: the only thing a caller
+ * learns is that it should check WhatsApp or contact the gym.
  */
 @Data
 @Builder
@@ -54,11 +57,11 @@ public class PublicRegistrationResponseDTO {
     /** wa.me link when the message is queued for a manual tap, else null. */
     private String whatsappLink;
 
-    /** Membership validity — the date the welcome message quotes. */
+    /** Membership validity — the date the welcome message quotes. Null on a renewal prompt. */
     private LocalDate expiryDate;
 
     private String planName;
 
-    /** Fee for this plan / the outstanding renewal amount. */
+    /** Fee for this plan / the outstanding renewal amount. Null on a renewal prompt. */
     private BigDecimal amountDue;
 }

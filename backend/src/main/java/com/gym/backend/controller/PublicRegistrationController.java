@@ -6,6 +6,7 @@ import com.gym.backend.dto.MembershipPlanDTO;
 import com.gym.backend.dto.RazorpayOrderRequestDTO;
 import com.gym.backend.dto.RazorpayOrderResponseDTO;
 import com.gym.backend.dto.RazorpayVerifyRequestDTO;
+import com.gym.backend.service.GymTokenService;
 import com.gym.backend.service.QRRegistrationService;
 import com.gym.backend.service.RazorpayJoinService;
 import jakarta.validation.Valid;
@@ -16,7 +17,6 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 import java.util.Map;
-import java.util.UUID;
 
 /**
  * Unauthenticated endpoints a prospective member reaches after scanning the
@@ -32,11 +32,15 @@ public class PublicRegistrationController {
 
     private final QRRegistrationService qrRegistrationService;
     private final RazorpayJoinService razorpayJoinService;
+    private final GymTokenService gymTokens;
 
-    /** Plans a visitor can pick from. Empty list rather than 404 so the join form can render. */
+    /**
+     * Plans a visitor can pick from. Empty list rather than 404 so the join
+     * form can render. The gym comes from the signed token only.
+     */
     @GetMapping("/plans")
-    public ResponseEntity<List<MembershipPlanDTO>> getPlans(@RequestParam("gymId") UUID gymId) {
-        return ResponseEntity.ok(qrRegistrationService.getPublicPlans(gymId));
+    public ResponseEntity<List<MembershipPlanDTO>> getPlans(@RequestParam("gymId") String token) {
+        return ResponseEntity.ok(qrRegistrationService.getPublicPlans(gymTokens.resolve(token).getId()));
     }
 
     /**
@@ -47,8 +51,8 @@ public class PublicRegistrationController {
      * then discover the keys were never added.
      */
     @GetMapping("/razorpay/status")
-    public ResponseEntity<Map<String, Object>> razorpayStatus(@RequestParam("gymId") UUID gymId) {
-        return ResponseEntity.ok(razorpayJoinService.status(gymId));
+    public ResponseEntity<Map<String, Object>> razorpayStatus(@RequestParam("gymId") String token) {
+        return ResponseEntity.ok(razorpayJoinService.status(gymTokens.resolve(token).getId()));
     }
 
     /**
@@ -58,10 +62,11 @@ public class PublicRegistrationController {
      * created (with {@code whatsappStatus} reporting whether the welcome went
      * out, was queued for a manual tap, or failed), 200 with
      * {@code RENEWAL_REQUIRED} when this phone already belongs to a member of
-     * this gym — a prompt to renew, never a duplicate member.
+     * this gym — a prompt to renew, never a duplicate member and never a
+     * detail about the member.
      *
-     * <p>Never leaks whether the phone number exists beyond that prompt —
-     * that would let anyone enumerate a gym's members.
+     * <p>The gym in the body must be a valid signed token; anything else is a
+     * 400 before a row is written.
      */
     @PostMapping("/register")
     public ResponseEntity<PublicRegistrationResponseDTO> register(
@@ -73,8 +78,10 @@ public class PublicRegistrationController {
                 ipAddress != null ? ipAddress.split(",")[0].trim() : "unknown"
         );
 
-        log.info("Public registration {} for gym {} -> {}",
-                result.getRegistrationId(), request.getGymId(), result.getStatus());
+        // Deliberately does not echo the gym token back into the log: it is
+        // the link to the join form, not an identifier.
+        log.info("Public registration {} -> {}",
+                result.getRegistrationId(), result.getStatus());
 
         int statusCode = PublicRegistrationResponseDTO.STATUS_REGISTERED.equals(result.getStatus())
                 ? 201

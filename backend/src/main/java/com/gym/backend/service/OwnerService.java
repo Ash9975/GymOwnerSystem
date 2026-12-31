@@ -167,7 +167,8 @@ public class OwnerService {
             // "no such email" or "no PIN chosen yet" from a wrong PIN.
             passwordEncoder.matches(request.getPin(), dummyPinHash);
             auditLogService.record("PIN_LOGIN_FAILED", "OWNER", null,
-                    owner == null ? "Unknown email" : "Owner has no PIN set", "SYSTEM");
+                    owner == null ? "Unknown email" : "Owner has no PIN set", "SYSTEM",
+                    gymIdOf(owner));
             throw new BadRequestException(PIN_GENERIC_ERROR);
         }
 
@@ -187,11 +188,13 @@ public class OwnerService {
             if (failures >= PIN_MAX_FAILURES) {
                 owner.setPinLockedUntil(nowLocal.plus(PIN_LOCK_MINUTES, ChronoUnit.MINUTES));
                 auditLogService.record("PIN_LOCKED", "OWNER", owner.getId(),
-                        "PIN sign-in locked for " + PIN_LOCK_MINUTES + " minutes", owner.getId().toString());
+                        "PIN sign-in locked for " + PIN_LOCK_MINUTES + " minutes", owner.getId().toString(),
+                        gymIdOf(owner));
             }
             ownerRepository.save(owner);
             auditLogService.record("PIN_LOGIN_FAILED", "OWNER", owner.getId(),
-                    "Wrong PIN entered (" + failures + "/" + PIN_MAX_FAILURES + ")", owner.getId().toString());
+                    "Wrong PIN entered (" + failures + "/" + PIN_MAX_FAILURES + ")", owner.getId().toString(),
+                    gymIdOf(owner));
             // Even the fifth wrong PIN answers with the generic error; the
             // lockout message appears only once the lock is in force.
             throw new BadRequestException(PIN_GENERIC_ERROR);
@@ -203,7 +206,7 @@ public class OwnerService {
 
         String token = jwtTokenProvider.createToken(owner.getId(), JwtTokenProvider.AUTH_METHOD_PIN);
         auditLogService.record("PIN_LOGIN", "OWNER", owner.getId(),
-                "Dashboard opened with PIN", owner.getId().toString());
+                "Dashboard opened with PIN", owner.getId().toString(), gymIdOf(owner));
         log.info("Owner {} opened the dashboard with PIN", owner.getId());
 
         return AuthResponse.builder()
@@ -238,7 +241,7 @@ public class OwnerService {
             }
             if (!passwordEncoder.matches(request.getCurrentPin(), owner.getPin())) {
                 auditLogService.record("PIN_CHANGE_FAILED", "OWNER", ownerId,
-                        "Wrong current PIN", ownerId.toString());
+                        "Wrong current PIN", ownerId.toString(), gymIdOf(owner));
                 throw new BadRequestException("Current PIN is incorrect");
             }
         }
@@ -250,7 +253,12 @@ public class OwnerService {
         owner.setPin(passwordEncoder.encode(request.getPin()));
         ownerRepository.save(owner);
         auditLogService.record(hadPin ? "PIN_CHANGED" : "PIN_SET", "OWNER", ownerId,
-                "Dashboard PIN updated", ownerId.toString());
+                "Dashboard PIN updated", ownerId.toString(), gymIdOf(owner));
         log.info("Owner {} updated dashboard PIN", ownerId);
+    }
+
+    /** The gym an audit entry belongs to — null when the owner has none (V13). */
+    private static UUID gymIdOf(Owner owner) {
+        return owner != null && owner.getGym() != null ? owner.getGym().getId() : null;
     }
 }

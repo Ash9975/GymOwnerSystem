@@ -35,9 +35,12 @@ public class MemberService {
     private final com.gym.backend.integration.whatsapp.WhatsAppService whatsAppService;
 
     public MemberDTO createMember(CreateMemberRequest request, UUID gymId, UUID ownerId) {
-        // Validate plan exists
+        // Validate plan exists, and that it is *this* gym's plan: a plan id
+        // read off another gym's screen would attach their price list to our
+        // member and record the wrong money.
         MembershipPlan plan = planRepository.findById(request.getPlanId())
                 .orElseThrow(() -> new ResourceNotFoundException("MembershipPlan", "id", request.getPlanId()));
+        requireOwnPlan(plan, gymId);
 
         // Check for duplicate phone number
         if (memberRepository.findByPhoneNumberAndGymId(request.getPhoneNumber(), gymId).isPresent()) {
@@ -118,6 +121,7 @@ public class MemberService {
         if (!request.getPlanId().equals(member.getPlan().getId())) {
             MembershipPlan plan = planRepository.findById(request.getPlanId())
                     .orElseThrow(() -> new ResourceNotFoundException("MembershipPlan", "id", request.getPlanId()));
+            requireOwnPlan(plan, gymId);
             member.setPlan(plan);
 
             // Update membership expiry
@@ -142,12 +146,16 @@ public class MemberService {
         member.setIsActive(false);
     }
 
-    public MemberDTO activateRegistration(UUID id) {
-        Member member = memberRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException("Member", "id", id));
-
-        member.setIsActive(true);
-        return MemberDTO.fromEntity(member);
+    /**
+     * The plan must belong to the caller's gym — unconditionally, including
+     * when the plan row has no gym of its own (a plan outside any gym is not
+     * this gym's plan either). Answered as "not found" rather than "forbidden"
+     * so a stranger probing plan ids cannot tell one from the other.
+     */
+    private void requireOwnPlan(MembershipPlan plan, UUID gymId) {
+        if (plan.getGym() == null || !plan.getGym().getId().equals(gymId)) {
+            throw new SecurityException("Access denied to this plan");
+        }
     }
 
     public void sendWhatsappWelcome(UUID memberId) {

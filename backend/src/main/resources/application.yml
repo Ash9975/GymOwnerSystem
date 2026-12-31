@@ -39,6 +39,12 @@ app:
   # Origin the printed registration QR points at. Swap for your public IP or
   # domain before printing posters — members scan this to join.
   public-base-url: ${PUBLIC_BASE_URL:http://localhost:5173}
+  # Signs the gym reference inside that QR: the link is
+  # /register?gym=<uuid><hmac-sha256 of the uuid>. No default on purpose —
+  # with no secret set, no link is minted and none is accepted
+  # (GymTokenService fails closed). Use a long random value; rotate it and
+  # every printed QR must be reprinted.
+  qr-signing-secret: ${QR_SIGNING_SECRET:}
   scheduling:
     # When the membership-expiry WhatsApp sweep runs. Default: hourly, at :17.
     expiry-alert-cron: ${EXPIRY_ALERT_CRON:0 17 * * * *}
@@ -56,9 +62,6 @@ app:
     api-key: ${RAZORPAY_API_KEY:}
     api-secret: ${RAZORPAY_API_SECRET:}
     webhook-secret: ${RAZORPAY_WEBHOOK_SECRET:}
-  owner:
-    whatsapp-number: ${OWNER_WHATSAPP_NUMBER:}
-
 logging:
   level:
     com.gym: DEBUG

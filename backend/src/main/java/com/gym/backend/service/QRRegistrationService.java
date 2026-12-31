@@ -13,7 +13,6 @@ import com.gym.backend.entity.WhatsAppMessageLog;
 import com.gym.backend.exception.BadRequestException;
 import com.gym.backend.exception.ResourceNotFoundException;
 import com.gym.backend.integration.whatsapp.WhatsAppService;
-import com.gym.backend.repository.GymRepository;
 import com.gym.backend.repository.MembershipPlanRepository;
 import com.gym.backend.repository.MembershipRepository;
 import com.gym.backend.repository.MemberRepository;
@@ -47,13 +46,13 @@ import java.util.UUID;
 public class QRRegistrationService {
 
     private final PublicRegistrationRequestRepository registrationRepository;
-    private final GymRepository gymRepository;
     private final MembershipPlanRepository planRepository;
     private final MemberRepository memberRepository;
     private final MembershipRepository membershipRepository;
     private final PaymentRepository paymentRepository;
     private final WhatsAppService whatsAppService;
     private final WhatsAppMessageLogRepository messageLogRepository;
+    private final GymTokenService gymTokens;
 
     /** Origin the printed QR points at — see getRegistrationUrl. */
     @org.springframework.beans.factory.annotation.Value("${app.public-base-url:http://localhost:5173}")
@@ -76,25 +75,27 @@ public class QRRegistrationService {
         MembershipPlan plan = planRepository.findById(request.getSelectedPlanId())
                 .orElseThrow(() -> new ResourceNotFoundException("MembershipPlan", "id", request.getSelectedPlanId()));
 
-        // Resolve the gym from the QR token first, falling back to an explicit id.
-        Gym gym = resolveGym(request.getGymId());
+        // The gym comes from the signed token and from nowhere else. An
+        // unsigned, tampered or unknown reference is a 400 before anything is
+        // written, so a bad request cannot leave a row behind that no owner
+        // could ever approve.
+        Gym gym = gymTokens.resolve(request.getGymId());
 
         // The plan must belong to that gym — otherwise a visitor could post a
-        // plan id from a different gym and poison the join request.
-        if (plan.getGym() != null && gym != null && !plan.getGym().getId().equals(gym.getId())) {
+        // plan id from a different gym and poison the join request. Checked
+        // unconditionally: a plan with no gym of its own is not this gym's plan.
+        if (plan.getGym() == null || !plan.getGym().getId().equals(gym.getId())) {
             throw new BadRequestException("Selected plan does not belong to this gym");
         }
 
         // Same phone + same gym = someone who already trains here. Prompt them
         // to renew rather than writing a second member — the members table
         // forbids that anyway, and the visitor would only see a 500.
-        if (gym != null) {
-            Member existing = findExistingMember(gym.getId(), phone);
-            if (existing != null) {
-                log.info("Duplicate QR scan for gym {} -> member {} already exists, prompting renewal",
-                        gym.getId(), existing.getId());
-                return renewalPrompt(existing, gym);
-            }
+        Member existing = findExistingMember(gym.getId(), phone);
+        if (existing != null) {
+            log.info("Duplicate QR scan for gym {} -> member {} already exists, prompting renewal",
+                    gym.getId(), existing.getId());
+            return renewalPrompt(existing, gym);
         }
 
         LocalDate today = LocalDate.now();
@@ -146,7 +147,7 @@ public class QRRegistrationService {
         WhatsAppMessageLog welcome = sendWelcomeQuietly(member);
 
         log.info("Public registration {} -> member {} (gym {})",
-                registration.getId(), member.getId(), gym != null ? gym.getId() : null);
+                registration.getId(), member.getId(), gym.getId());
 
         return PublicRegistrationResponseDTO.builder()
                 .status(PublicRegistrationResponseDTO.STATUS_REGISTERED)
@@ -156,7 +157,7 @@ public class QRRegistrationService {
                         "Registered! Your %s membership at %s is valid till %s. "
                                 + "The details are on their way to your WhatsApp.",
                         plan.getName(),
-                        gym != null && gym.getName() != null ? gym.getName() : "the gym",
+                        gym.getName() != null ? gym.getName() : "the gym",
                         expiry))
                 .whatsappStatus(welcome != null ? welcome.getStatus().name() : "SKIPPED")
                 .whatsappLink(WhatsAppService.manualSendLink(welcome))
@@ -170,43 +171,24 @@ public class QRRegistrationService {
      * A scan from a number this gym already has on file.
      *
      * <p>No member row and no registration row are written: the response
-     * itself is the prompt, carrying the existing membership's expiry and
-     * outstanding amount so the form can offer the renewal instead of
-     * silently swallowing the scan.
+     * itself is the prompt. It is deliberately anonymous — the form is public,
+     * so anything the visitor learns here is something a stranger who types
+     * any ten digits learns too. Name, expiry, plan and amount are all
+     * withheld; the person who genuinely owns the number already has those on
+     * WhatsApp, and everyone else is told to ask the gym.
      */
     private PublicRegistrationResponseDTO renewalPrompt(Member existing, Gym gym) {
-        LocalDate expiry = existing.getMembershipExpiryDate();
-        boolean stillValid = expiry != null && !expiry.isBefore(LocalDate.now());
-        String planName = existing.getPlan() != null ? existing.getPlan().getName() : "Membership";
-        BigDecimal amountDue = existing.getMembershipAmount() != null
-                ? existing.getMembershipAmount()
-                : (existing.getPlan() != null && existing.getPlan().getBasePrice() != null
-                        ? existing.getPlan().getBasePrice()
-                        : BigDecimal.ZERO);
-        String gymName = gym != null && gym.getName() != null ? gym.getName() : "this gym";
-
-        String message = stillValid
-                ? String.format(
-                        "%s, this number is already registered at %s. Your %s membership "
-                                + "is valid till %s — nothing to pay right now. Renew before "
-                                + "that date to keep training.",
-                        existing.getFullName(), gymName, planName, expiry)
-                : String.format(
-                        "%s, this number was registered at %s but the membership expired on %s. "
-                                + "Renew for ₹%s to continue — pay at the gym or reply to our WhatsApp.",
-                        existing.getFullName(), gymName, expiry,
-                        com.gym.backend.util.Money.display(amountDue));
-
         return PublicRegistrationResponseDTO.builder()
                 .status(PublicRegistrationResponseDTO.STATUS_RENEWAL_REQUIRED)
                 .registrationId(null)
-                .memberId(existing.getId())
-                .message(message)
+                .memberId(null)
+                .message("This number is already registered at this gym. "
+                        + "Check WhatsApp for your payment link, or contact the gym to renew.")
                 .whatsappStatus(null)
                 .whatsappLink(null)
-                .expiryDate(expiry)
-                .planName(planName)
-                .amountDue(com.gym.backend.util.Money.normalize(amountDue))
+                .expiryDate(null)
+                .planName(null)
+                .amountDue(null)
                 .build();
     }
 
@@ -250,19 +232,6 @@ public class QRRegistrationService {
                 .stream()
                 .findFirst()
                 .orElse(null);
-    }
-
-    /**
-     * Gym ownership is derived from the request rather than trusted from the
-     * client: an unknown/absent gym id is accepted as null instead of throwing,
-     * so a stale QR code degrades to an unassigned request the owner can still
-     * see, rather than a 500 in the member's face.
-     */
-    private Gym resolveGym(UUID gymId) {
-        if (gymId == null) {
-            return null;
-        }
-        return gymRepository.findById(gymId).orElse(null);
     }
 
     /** Default size for on-screen use. */
@@ -314,10 +283,11 @@ public class QRRegistrationService {
      * and the /info endpoint disagree, and only one of them would work.
      *
      * app.public-base-url is the origin members actually reach (your public IP
-     * or domain); it falls back to the local dev server.
+     * or domain); it falls back to the local dev server. The query value is a
+     * signed gym token, not a bare id — see {@link GymTokenService}.
      */
     public String getRegistrationUrl(UUID gymId) {
-        return String.format("%s/register?gym=%s", publicBaseUrl, gymId);
+        return String.format("%s/register?gym=%s", publicBaseUrl, gymTokens.sign(gymId));
     }
 
     /**
@@ -360,6 +330,14 @@ public class QRRegistrationService {
                         "The selected plan no longer exists — pick a plan for this member first"));
 
         Gym gym = registration.getGym();
+
+        // The plan has to belong to the registration's gym. The form checked
+        // this when the request was submitted, but a row written before that
+        // check existed (or by hand) must not be approvable into another
+        // gym's price list.
+        if (plan.getGym() == null || !plan.getGym().getId().equals(gym.getId())) {
+            throw new SecurityException("Access denied to this plan");
+        }
         LocalDate today = LocalDate.now();
         LocalDate expiry = today.plusMonths(plan.getDurationMonths());
         BigDecimal amount = plan.getBasePrice() != null ? plan.getBasePrice() : BigDecimal.ZERO;

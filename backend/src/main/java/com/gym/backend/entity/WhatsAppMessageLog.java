@@ -28,6 +28,14 @@ public class WhatsAppMessageLog {
     @JoinColumn(name = "member_id")
     private Member member;
 
+    /**
+     * Which gym this message belongs to (V13). Derived from the member when
+     * there is one, passed in explicitly for a message sent to a bare number
+     * — a WhatsApp command reply has no member to join through.
+     */
+    @Column(name = "gym_id")
+    private UUID gymId;
+
     @Column(name = "message_id", nullable = false)
     private String messageId;
     @Column(name = "recipient_phone", nullable = false)

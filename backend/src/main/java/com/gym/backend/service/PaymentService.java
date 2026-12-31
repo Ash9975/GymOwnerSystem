@@ -64,7 +64,11 @@ public class PaymentService {
                 .gym(member.getGym())
                 .build();
 
-        payment = paymentRepository.save(payment);
+        // Flushed, not just saved: createdAt is a @CreationTimestamp that
+        // Hibernate fills in when it builds the INSERT, and the DTO below
+        // reads it. Mapping a row that has not been written yet threw an
+        // NPE and turned every cash payment into a 500.
+        payment = paymentRepository.saveAndFlush(payment);
 
         return PaymentDTO.fromEntity(payment);
     }

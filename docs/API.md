@@ -329,8 +329,8 @@ Verification is two-layered and both layers fail closed:
    (`WHATSAPP_APP_SECRET`). No secret configured → every delivery refused
    with `403`.
 2. **Sender** — the message's `from` must match an owner's phone number
-   (country-code-insensitive) or `OWNER_WHATSAPP_NUMBER`. Anyone else gets
-   silence: no reply, no log entry, nothing.
+   (country-code-insensitive). Anyone else gets silence: no reply, no log
+   entry, nothing.
 
 | Response | Meaning |
 |---|---|
@@ -364,7 +364,19 @@ All endpoints under `/api/public/**` are unauthenticated — they exist for a
 visitor who scanned the gym's QR code and has no account. The landing page
 (`frontend/src/pages/register.tsx`) calls these in order.
 
-### GET /api/public/plans?gymId={uuid}
+Every one of them takes the gym as a **signed token**, not a bare id:
+
+```
+gymId = "<uuid><hex HMAC-SHA256 of the uuid, keyed by QR_SIGNING_SECRET>"
+```
+
+That is exactly the value in the printed QR (`/register?gym=…`), and the
+form echoes it back unchanged. A missing, unsigned, tampered or unknown
+gym is `400` with `This gym link is not valid — scan the QR code again.`,
+and nothing is written — there is no path that creates a row belonging to
+no gym. Rotating `QR_SIGNING_SECRET` invalidates every printed code.
+
+### GET /api/public/plans?gymId={signed-token}
 
 Active membership plans for the gym the QR code points at.
 
@@ -378,7 +390,7 @@ Active membership plans for the gym the QR code points at.
 }
 ```
 
-### GET /api/public/razorpay/status?gymId={uuid}
+### GET /api/public/razorpay/status?gymId={signed-token}
 
 Whether online payment can be offered on this install.
 
@@ -386,8 +398,8 @@ Whether online payment can be offered on this install.
 { "configured": true }
 ```
 
-`false` (no `RAZORPAY_API_KEY`/`SECRET`) → the form shows "pay at the
-desk" instead of opening checkout.
+`false` (this gym has no `razorpay_key_id`/`razorpay_key_secret`) → the
+form shows "pay at the desk" instead of opening checkout.
 
 ### POST /api/public/register
 
@@ -399,13 +411,16 @@ Submit a join request. **The endpoint the QR flow is built around.**
   "fullName": "Priya Nair",
   "phoneNumber": "9876543210",
   "email": "priya@example.com",
-  "planId": "uuid-of-plan"
+  "selectedPlanId": "uuid-of-plan",
+  "gymId": "<signed-token>",
+  "paymentMethod": "CASH"
 }
 ```
 
 The phone is validated with libphonenumber (Indian mobiles only,
 E.164-normalized before storage) — a landline or foreign number returns
-`400` with a message saying which number was rejected.
+`400` with a message saying which number was rejected. The plan must belong
+to the gym the token names; another gym's plan id is `400`.
 
 **Response — new member (`201`):**
 ```json
@@ -432,16 +447,22 @@ E.164-normalized before storage) — a landline or foreign number returns
 ```json
 {
   "status": "RENEWAL_REQUIRED",
-  "memberId": "uuid",
-  "message": "This number is already registered. Renew to extend your membership.",
-  "expiryDate": "2027-03-26",
-  "planName": "Monthly",
-  "amountDue": 2500.00
+  "registrationId": null,
+  "memberId": null,
+  "message": "This number is already registered at this gym. Check WhatsApp for your payment link, or contact the gym to renew.",
+  "whatsappStatus": null,
+  "whatsappLink": null,
+  "expiryDate": null,
+  "planName": null,
+  "amountDue": null
 }
 ```
 
-No second member row is ever created; `registrationId` is `null` here and
-no contact details are returned. The form switches to a renewal prompt.
+No second member row is ever created, and **nothing about the existing
+member is disclosed** — no name, expiry date, plan or amount. The form is
+public, so anything in this response would be one typed number away from a
+stranger; the member who owns the number already has those details on
+WhatsApp. The form switches to a renewal prompt showing `message` only.
 
 ### POST /api/public/razorpay/order
 
@@ -531,7 +552,10 @@ Download QR code image for gym registration.
 
 ### GET /api/qr/info
 
-Get registration URL info (for displaying/sharing the QR).
+Get the signed registration URL (for displaying/sharing the QR):
+`{origin}/register?gym=<uuid><hmac>`. Byte-identical to the URL encoded in
+the PNG from `/api/qr/code`, and to the value the join form echoes back —
+see the signed-token note in the public section.
 
 ### GET /api/qr/pending
 
@@ -588,6 +612,22 @@ A PIN session (`auth_method=pin`) calling a credential-change endpoint
   "message": "Member not found with id: xyz"
 }
 ```
+
+The same status and shape answer a row that belongs to **another gym** —
+reached by id from an owner of a different gym (`GET/PUT/DELETE`
+`/api/members/{id}`, `/api/payments/{id}`, `/api/plans/{id}`,
+`POST /api/members/{id}/renew`, `POST /api/qr/activate/{id}`, or a plan id
+from another gym's price list). The body is deliberately identical to a row
+that never existed:
+
+```json
+{
+  "error": "Not Found",
+  "message": "The requested resource was not found"
+}
+```
+
+No entity data, and no way to tell "exists elsewhere" from "does not exist".
 
 ### 500 Internal Server Error
 ```json

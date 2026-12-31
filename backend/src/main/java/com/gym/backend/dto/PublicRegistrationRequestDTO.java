@@ -33,7 +33,13 @@ public class PublicRegistrationRequestDTO {
     private UUID selectedPlanId;
 
     private String notes;
-    private UUID gymId;
+
+    /**
+     * Signed gym token, not a bare id: {@code <uuid><hmac-sha256>}, exactly
+     * as it appears in the printed QR code. A plain uuid is rejected — the
+     * client does not get to name the gym it is joining (see GymTokenService).
+     */
+    private String gymId;
 
     /**
      * CASH or RAZORPAY. Ignored when absent so older clients keep working —

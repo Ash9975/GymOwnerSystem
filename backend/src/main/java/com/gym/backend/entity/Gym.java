@@ -9,9 +9,9 @@ import java.time.LocalDateTime;
 import java.util.UUID;
 
 @Entity
-@Table(name = "gyms", uniqueConstraints = {
-    @UniqueConstraint(columnNames = "name")
-})
+// No unique on name: two branches of the same chain share a name, and a
+// name is not identity (V10 dropped the constraint the entity used to declare).
+@Table(name = "gyms")
 @Getter
 @Setter
 @NoArgsConstructor

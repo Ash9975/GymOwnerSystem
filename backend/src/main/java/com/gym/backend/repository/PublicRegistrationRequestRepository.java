@@ -11,11 +11,8 @@ import java.util.UUID;
 @Repository
 public interface PublicRegistrationRequestRepository extends JpaRepository<PublicRegistrationRequest, UUID> {
 
+    /** The owner's pending queue: always filtered by gym, never global. */
     List<PublicRegistrationRequest> findByStatusAndGymId(PublicRegistrationRequest.RegistrationStatus status, UUID gymId);
-
-    List<PublicRegistrationRequest> findByQrCodeToken(String qrCodeToken);
-
-    List<PublicRegistrationRequest> findByPhoneNumber(String phoneNumber);
 
     /**
      * Binds an incoming Razorpay webhook to the join request whose order it

@@ -66,6 +66,22 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(response);
     }
 
+    /**
+     * A row that belongs to another gym, reached by id. 404 rather than 403
+     * or 500: 403 would confirm the row exists (and let anyone map another
+     * gym's ids), and 500 points at the server instead of the request. The
+     * body carries no entity data at all — the same answer a row that never
+     * existed gets.
+     */
+    @ExceptionHandler(SecurityException.class)
+    public ResponseEntity<Map<String, Object>> handleSecurityException(SecurityException ex) {
+        log.warn("Cross-tenant access rejected: {}", ex.getMessage());
+        Map<String, Object> response = new HashMap<>();
+        response.put("error", "Not Found");
+        response.put("message", "The requested resource was not found");
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(response);
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, Object>> handleIllegalArgumentException(IllegalArgumentException ex) {
         Map<String, Object> response = new HashMap<>();

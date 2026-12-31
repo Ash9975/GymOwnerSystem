@@ -10,11 +10,12 @@ import java.util.UUID;
 @Repository
 public interface WhatsAppMessageLogRepository extends JpaRepository<WhatsAppMessageLog, UUID> {
 
+    /**
+     * Everything sent to one member — the expiry sweep reads it to decide
+     * whether it already warned this person about this expiry date.
+     *
+     * Scoped by member rather than by gym on purpose: the caller is the
+     * sweep, which runs across every gym and resolves the gym from the row.
+     */
     List<WhatsAppMessageLog> findByMemberId(UUID memberId);
-
-    List<WhatsAppMessageLog> findByRecipientPhone(String phoneNumber);
-
-    List<WhatsAppMessageLog> findByStatus(WhatsAppMessageLog.MessageStatus status);
-
-    List<WhatsAppMessageLog> findByMessageType(WhatsAppMessageLog.MessageType type);
 }

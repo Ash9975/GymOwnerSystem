@@ -13,9 +13,10 @@ import java.util.UUID;
  * One place to read and write the per-gym key/value settings that live in
  * gym_settings (WhatsApp credentials, Razorpay keys, …).
  *
- * gym_settings has no unique constraint on (gym_id, setting_key), so every
- * write updates first and only inserts when nothing matched — otherwise a
- * repeated save would stack duplicate rows and a later read would find two.
+ * Every write updates first and only inserts when nothing matched, with the
+ * repository's upsert as the last word on a concurrent save: V12 made
+ * (gym_id, setting_key) unique, so a second insert for the same key can no
+ * longer stack a duplicate row.
  */
 @Service
 @RequiredArgsConstructor
@@ -49,7 +50,7 @@ public class GymSettingService {
         }
         int updated = settingRepository.updateValue(gymId, key, value);
         if (updated == 0) {
-            settingRepository.insertIgnore(gymId, key, value, description);
+            settingRepository.upsert(gymId, key, value, description);
             // A concurrent insert may have won the race; make sure our value is
             // the one that sticks rather than leaving a stale duplicate.
             settingRepository.updateValue(gymId, key, value);

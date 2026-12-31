@@ -45,6 +45,14 @@ public class AuditLog {
     @Column(name = "recorded_by")
     private String recordedBy;
 
+    /**
+     * Which gym this entry belongs to (V13). NULL for history written before
+     * the column existed and for entries that name no tenant at all (a failed
+     * PIN attempt against an unknown email).
+     */
+    @Column(name = "gym_id")
+    private UUID gymId;
+
     @CreationTimestamp
     @Column(name = "timestamp", updatable = false)
     private LocalDateTime timestamp;
